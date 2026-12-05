@@ -99,6 +99,14 @@ val INITIAL_INCOME_CATEGORIES = listOf(
 class AnalysisStore(context: Context) {
     companion object {
         private const val AI_RECORDS = "ai_records"
+
+        /** A payment's first automatic label is the weakest claim, so a pick made on another device outranks it. */
+        const val FIRST_AUTOMATIC_STAMP = 1L
+
+        /** Stamps only move forward per key: an edit made after seeing another device's value supersedes it even if this clock lags. */
+        private fun stamp(previous: Long?, now: Long = System.currentTimeMillis()) = maxOf(now, (previous ?: 0L) + 1)
+
+        private fun automaticStamp(previous: Long?) = if (previous == null) FIRST_AUTOMATIC_STAMP else stamp(previous)
     }
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences = context.getSharedPreferences("artha_analysis_store", Context.MODE_PRIVATE)
@@ -171,7 +179,6 @@ class AnalysisStore(context: Context) {
     @Synchronized
     fun setUserNote(transactionId: String, note: String) {
         val key = transactionId
-        val now = System.currentTimeMillis()
         val currentNotes = _snapshot.value.userNotes.toMutableMap()
         val currentUpdated = _snapshot.value.updatedAt.toMutableMap()
         if (note.isBlank()) {
@@ -179,7 +186,7 @@ class AnalysisStore(context: Context) {
         } else {
             currentNotes[key] = note.trim()
         }
-        currentUpdated["note:$key"] = now
+        currentUpdated["note:$key"] = stamp(currentUpdated["note:$key"])
         checkedPreferenceEdit(prefs, listOf("user_notes", "updated_at_map"), "Note could not be saved") {
             putString("user_notes", JSONObject(currentNotes as Map<*, *>).toString())
             putString("updated_at_map", JSONObject(currentUpdated as Map<*, *>).toString())
@@ -190,7 +197,6 @@ class AnalysisStore(context: Context) {
     @Synchronized
     fun setClassification(transactionId: String, category: String, reason: String, manual: Boolean = true) {
         val key = transactionId
-        val now = System.currentTimeMillis()
         val currentCategories = _snapshot.value.categories.toMutableMap()
         val currentReasons = _snapshot.value.reasons.toMutableMap()
         val currentUpdated = _snapshot.value.updatedAt.toMutableMap()
@@ -201,7 +207,7 @@ class AnalysisStore(context: Context) {
         val manualKeys = if (manual) _snapshot.value.manualCategories + key else _snapshot.value.manualCategories
         currentCategories[key] = category
         currentReasons[key] = reason
-        currentUpdated["cat:$key"] = now
+        currentUpdated["cat:$key"] = if (manual) stamp(currentUpdated["cat:$key"]) else automaticStamp(currentUpdated["cat:$key"])
         saveAiRecords(records, "Category could not be saved", listOf("manual_categories", "categories", "reasons", "updated_at_map")) {
             putString("manual_categories", JSONArray(manualKeys.toList()).toString())
             putString("categories", JSONObject(currentCategories as Map<*, *>).toString())
@@ -223,10 +229,12 @@ class AnalysisStore(context: Context) {
     fun removeManualCategory(key: String) {
         val manual = _snapshot.value.manualCategories - key
         if (manual == _snapshot.value.manualCategories) return
-        checkedPreferenceEdit(prefs, listOf("manual_categories"), "Category could not be saved") {
+        val updated = _snapshot.value.updatedAt + ("cat:$key" to stamp(_snapshot.value.updatedAt["cat:$key"]))
+        checkedPreferenceEdit(prefs, listOf("manual_categories", "updated_at_map"), "Category could not be saved") {
             putString("manual_categories", JSONArray(manual.toList()).toString())
+            putString("updated_at_map", JSONObject(updated as Map<*, *>).toString())
         }
-        _snapshot.value = _snapshot.value.copy(manualCategories = manual)
+        _snapshot.value = _snapshot.value.copy(manualCategories = manual, updatedAt = updated)
     }
 
     /** Saves the suggestions whose input is unchanged since [input]; returns the keys actually saved. */
@@ -296,11 +304,10 @@ class AnalysisStore(context: Context) {
         fromModel: Boolean,
         message: String,
     ) {
-        val now = System.currentTimeMillis()
         val keys = fingerprints.keys
         val categories = current.categories + keys.associateWith { suggestions.getValue(it).category }
         val reasons = current.reasons + keys.associateWith { suggestions.getValue(it).reason }
-        val times = current.updatedAt + keys.associate { "cat:$it" to now }
+        val times = current.updatedAt + keys.associate { "cat:$it" to automaticStamp(current.updatedAt["cat:$it"]) }
         val records = current.aiRecords + keys.associateWith { key ->
             val old = current.aiRecords[key] ?: AiRecord()
             val suggestion = suggestions.getValue(key)
@@ -348,9 +355,8 @@ class AnalysisStore(context: Context) {
     @Synchronized
     fun setKnowledge(knowledgeText: String) {
         val clean = knowledgeText.trim()
-        val now = System.currentTimeMillis()
         val currentUpdated = _snapshot.value.updatedAt.toMutableMap()
-        currentUpdated["knowledge"] = now
+        currentUpdated["knowledge"] = stamp(currentUpdated["knowledge"])
         prefs.edit {
             putString("knowledge", clean)
             putString("updated_at_map", JSONObject(currentUpdated as Map<*, *>).toString())
@@ -384,7 +390,8 @@ class AnalysisStore(context: Context) {
         val current = _snapshot.value
         require(current.categoriesFor(type).none { it.equals(trimmed, ignoreCase = true) }) { "Category already exists" }
         val (prefKey, timePrefix, deletedPrefix) = categoryPrefs(type)
-        val updated = current.updatedAt + ("$timePrefix$trimmed" to System.currentTimeMillis())
+        val added = "$timePrefix$trimmed"
+        val updated = current.updatedAt + (added to stamp(maxOf(current.updatedAt[added] ?: 0L, current.deletedCategories["$deletedPrefix$trimmed"] ?: 0L)))
         val deleted = current.deletedCategories - "$deletedPrefix$trimmed"
         val list = current.categoriesFor(type) + trimmed
         checkedPreferenceEdit(prefs, listOf(prefKey, "updated_at_map", "deleted_categories_map"), "Category could not be added") {
@@ -399,17 +406,19 @@ class AnalysisStore(context: Context) {
     @Synchronized
     fun removeCustomCategory(category: String, type: TransactionType = TransactionType.EXPENSE) {
         val current = _snapshot.value
-        val (prefKey, _, deletedPrefix) = categoryPrefs(type)
+        val (prefKey, timePrefix, deletedPrefix) = categoryPrefs(type)
         val icons = current.categoryIcons - category
-        val deleted = current.deletedCategories + ("$deletedPrefix$category" to System.currentTimeMillis())
+        val deleted = current.deletedCategories + ("$deletedPrefix$category" to stamp(current.updatedAt["$timePrefix$category"]))
+        val updated = if (category in current.categoryIcons) current.updatedAt + ("icon:$category" to stamp(current.updatedAt["icon:$category"])) else current.updatedAt
         val list = current.categoriesFor(type).filter { it != category }
         prefs.edit {
             putString("custom_category_icons", JSONObject(icons as Map<*, *>).toString())
             putString(prefKey, JSONArray(list).toString())
             putString("deleted_categories_map", JSONObject(deleted as Map<*, *>).toString())
+            putString("updated_at_map", JSONObject(updated as Map<*, *>).toString())
         }
-        _snapshot.value = if (type == TransactionType.INCOME) current.copy(incomeCategories = list, categoryIcons = icons, deletedCategories = deleted)
-        else current.copy(customCategories = list, categoryIcons = icons, deletedCategories = deleted)
+        _snapshot.value = if (type == TransactionType.INCOME) current.copy(incomeCategories = list, categoryIcons = icons, deletedCategories = deleted, updatedAt = updated)
+        else current.copy(customCategories = list, categoryIcons = icons, deletedCategories = deleted, updatedAt = updated)
     }
 
     /** Reclassifies a payment as transfer, expense or income; null returns it to the source-derived type. */
@@ -417,7 +426,7 @@ class AnalysisStore(context: Context) {
     fun setTypeOverride(key: String, type: TransactionType?) {
         val current = _snapshot.value
         val overrides = if (type == null) current.typeOverrides - key else current.typeOverrides + (key to type.name)
-        val updated = current.updatedAt + ("type:$key" to System.currentTimeMillis())
+        val updated = current.updatedAt + ("type:$key" to stamp(current.updatedAt["type:$key"]))
         checkedPreferenceEdit(prefs, listOf("type_overrides", "updated_at_map"), "Type could not be saved") {
             putString("type_overrides", JSONObject(overrides as Map<*, *>).toString())
             putString("updated_at_map", JSONObject(updated as Map<*, *>).toString())
@@ -433,7 +442,7 @@ class AnalysisStore(context: Context) {
         val categories = current.categories - key
         val reasons = current.reasons - key
         val manual = current.manualCategories - key
-        val updated = current.updatedAt + ("cat:$key" to System.currentTimeMillis())
+        val updated = current.updatedAt + ("cat:$key" to stamp(current.updatedAt["cat:$key"]))
         checkedPreferenceEdit(prefs, listOf("categories", "reasons", "manual_categories", "updated_at_map"), "Category could not be saved") {
             putString("categories", JSONObject(categories as Map<*, *>).toString())
             putString("reasons", JSONObject(reasons as Map<*, *>).toString())
@@ -446,7 +455,6 @@ class AnalysisStore(context: Context) {
 
     @Synchronized
     fun setCategoryIcon(category: String, iconKey: String?) {
-        val now = System.currentTimeMillis()
         val current = _snapshot.value.categoryIcons.toMutableMap()
         val currentUpdated = _snapshot.value.updatedAt.toMutableMap()
         if (iconKey == null || iconKey == "default") {
@@ -454,7 +462,7 @@ class AnalysisStore(context: Context) {
         } else {
             current[category] = iconKey
         }
-        currentUpdated["icon:$category"] = now
+        currentUpdated["icon:$category"] = stamp(currentUpdated["icon:$category"])
         prefs.edit {
             putString("custom_category_icons", JSONObject(current as Map<*, *>).toString())
             putString("updated_at_map", JSONObject(currentUpdated as Map<*, *>).toString())
@@ -464,18 +472,62 @@ class AnalysisStore(context: Context) {
 
     @Synchronized
     fun resetCategoriesToDefault() {
+        val current = _snapshot.value
+        val updated = current.updatedAt.toMutableMap()
+        val deleted = mutableMapOf<String, Long>()
+        // The reset is an edit like any other: dropped categories leave tombstones and restored ones get newer stamps.
+        for ((type, defaults) in listOf(TransactionType.EXPENSE to INITIAL_DEFAULT_CATEGORIES, TransactionType.INCOME to INITIAL_INCOME_CATEGORIES)) {
+            val (_, timePrefix, deletedPrefix) = categoryPrefs(type)
+            for (name in current.categoriesFor(type) - defaults.toSet()) deleted["$deletedPrefix$name"] = stamp(updated["$timePrefix$name"])
+            for (name in defaults) {
+                val removedAt = current.deletedCategories["$deletedPrefix$name"]
+                updated["$timePrefix$name"] = stamp(maxOf(updated["$timePrefix$name"] ?: 0L, removedAt ?: 0L))
+            }
+            for ((tombstone, removedAt) in current.deletedCategories) {
+                val name = tombstone.removePrefix(deletedPrefix)
+                if (tombstone.startsWith("income:") == (type == TransactionType.INCOME) && name !in defaults) deleted[tombstone] = removedAt
+            }
+        }
+        for (name in current.categoryIcons.keys) updated["icon:$name"] = stamp(updated["icon:$name"])
         prefs.edit {
             putString("custom_category_icons", "{}")
-            putString("deleted_categories_map", "{}")
+            putString("deleted_categories_map", JSONObject(deleted as Map<*, *>).toString())
             putString("custom_categories", JSONArray(INITIAL_DEFAULT_CATEGORIES).toString())
             putString("income_categories", JSONArray(INITIAL_INCOME_CATEGORIES).toString())
+            putString("updated_at_map", JSONObject(updated as Map<*, *>).toString())
         }
-        _snapshot.value = _snapshot.value.copy(
+        _snapshot.value = current.copy(
             categoryIcons = emptyMap(),
-            deletedCategories = emptyMap(),
+            deletedCategories = deleted,
+            updatedAt = updated,
             customCategories = INITIAL_DEFAULT_CATEGORIES,
             incomeCategories = INITIAL_INCOME_CATEGORIES,
         )
+    }
+
+    /** Folds another device's edits into the latest snapshot and saves every field they can touch, all or nothing. */
+    @Synchronized
+    fun mergeSynced(merge: (AnalysisSnapshot) -> AnalysisSnapshot) {
+        val current = _snapshot.value
+        val next = merge(current)
+        if (next == current) return
+        val keys = listOf("knowledge", "user_notes", "categories", "reasons", "manual_categories", "type_overrides",
+            "custom_categories", "income_categories", "custom_category_icons", "deleted_categories_map", "updated_at_map")
+        saveAiRecords(next.aiRecords, "Synced changes could not be saved", keys) {
+            putString("knowledge", next.knowledge)
+            putString("user_notes", JSONObject(next.userNotes as Map<*, *>).toString())
+            putString("categories", JSONObject(next.categories as Map<*, *>).toString())
+            putString("reasons", JSONObject(next.reasons as Map<*, *>).toString())
+            putString("manual_categories", JSONArray(next.manualCategories.toList()).toString())
+            putString("type_overrides", JSONObject(next.typeOverrides as Map<*, *>).toString())
+            putString("custom_categories", JSONArray(next.customCategories).toString())
+            putString("income_categories", JSONArray(next.incomeCategories).toString())
+            putString("custom_category_icons", JSONObject(next.categoryIcons as Map<*, *>).toString())
+            putString("deleted_categories_map", JSONObject(next.deletedCategories as Map<*, *>).toString())
+            putString("updated_at_map", JSONObject(next.updatedAt as Map<*, *>).toString())
+        }
+        _snapshot.value = next
+        runCatching { AnalysisWidgetProvider.triggerUpdate(appContext) }
     }
 
     @Synchronized
@@ -512,16 +564,42 @@ class AnalysisStore(context: Context) {
         for (label in labels) {
             label.userNote?.let {
                 userNotes[label.key] = it
-                updatedAt["note:${label.key}"] = now
+                updatedAt["note:${label.key}"] = stamp(updatedAt["note:${label.key}"], now)
             }
             label.category?.let { category ->
                 categories[label.key] = category
                 reasons[label.key] = label.reason.orEmpty()
-                updatedAt["cat:${label.key}"] = now
+                updatedAt["cat:${label.key}"] = stamp(updatedAt["cat:${label.key}"], now)
                 if (label.classificationIsManual) manual += label.key
             }
         }
-        next = next.copy(userNotes = userNotes, categories = categories, reasons = reasons, manualCategories = manual, updatedAt = updatedAt)
+        next = next.copy(userNotes = userNotes, categories = categories, reasons = reasons, manualCategories = manual)
+        // Whatever else the file changed counts as an edit made now, so it is not undone by an older synced copy.
+        val before = _snapshot.value
+        fun changed(prefix: String, old: Map<String, String>, new: Map<String, String>) =
+            new.keys.filter { old[it] != new[it] }.map { "$prefix$it" }
+        val edited = buildSet {
+            addAll(changed("note:", before.userNotes, next.userNotes))
+            addAll(changed("cat:", before.categories, next.categories))
+            addAll(changed("cat:", before.reasons, next.reasons))
+            addAll((next.manualCategories - before.manualCategories).map { "cat:$it" })
+            addAll(changed("type:", before.typeOverrides, next.typeOverrides))
+            addAll(changed("icon:", before.categoryIcons, next.categoryIcons))
+            if (next.knowledge != before.knowledge) add("knowledge")
+            addAll((next.customCategories - before.customCategories.toSet()).map { "customCat:$it" })
+            addAll((next.incomeCategories - before.incomeCategories.toSet()).map { "incomeCat:$it" })
+        }
+        for (key in edited) if (updatedAt[key] == before.updatedAt[key]) {
+            val removedAt = when {
+                key.startsWith("customCat:") -> before.deletedCategories[key.removePrefix("customCat:")]
+                key.startsWith("incomeCat:") -> before.deletedCategories["income:" + key.removePrefix("incomeCat:")]
+                else -> null
+            }
+            updatedAt[key] = stamp(maxOf(updatedAt[key] ?: 0L, removedAt ?: 0L), now)
+        }
+        val restored = (next.customCategories - before.customCategories.toSet()) +
+            (next.incomeCategories - before.incomeCategories.toSet()).map { "income:$it" }
+        next = next.copy(updatedAt = updatedAt, deletedCategories = next.deletedCategories - restored.toSet())
         prefs.edit {
             putString("knowledge", next.knowledge)
             putString("custom_categories", JSONArray(next.customCategories).toString())
@@ -533,6 +611,7 @@ class AnalysisStore(context: Context) {
             putString("reasons", JSONObject(next.reasons as Map<*, *>).toString())
             putString("manual_categories", JSONArray(next.manualCategories.toList()).toString())
             putString("updated_at_map", JSONObject(next.updatedAt.mapValues { it.value.toString() } as Map<*, *>).toString())
+            putString("deleted_categories_map", JSONObject(next.deletedCategories as Map<*, *>).toString())
         }
         _snapshot.value = next
         runCatching { AnalysisWidgetProvider.triggerUpdate(appContext) }

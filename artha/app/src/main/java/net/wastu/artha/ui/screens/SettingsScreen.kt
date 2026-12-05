@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.SettingsSuggest
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.wastu.artha.ArthaApplication
+import net.wastu.artha.BuildConfig
 import net.wastu.artha.api.service.ApiServerController
 import net.wastu.artha.api.tunnel.TunnelState
 import net.wastu.artha.core.update.UpdateState
@@ -63,7 +65,16 @@ internal fun SettingsScreen(
         is TunnelState.Inactive -> "Off"
     }
     val context = LocalContext.current
-    val updater = (context.applicationContext as? ArthaApplication)?.updater
+    val app = context.applicationContext as? ArthaApplication
+    // The demo never sends its made-up ledger anywhere.
+    val sync = app?.cloudSync?.takeUnless { BuildConfig.DEMO }
+    val syncStatus by sync?.status.collectOrDefault(null)
+    val syncSummary = when {
+        syncStatus?.url == null -> "Off"
+        syncStatus?.error != null -> "Needs attention"
+        else -> "On"
+    }
+    val updater = app?.updater
     val updateState by updater?.state.collectOrDefault(null)
     val updateSummary = when (val s = updateState) {
         is UpdateState.Ready -> "Update ready (${s.versionName})"
@@ -91,7 +102,8 @@ internal fun SettingsScreen(
         if (viewModel != null) {
             item { SettingsLink("AI categorization", aiSummary, Icons.Default.SettingsSuggest, segment = Segment.Last) { onOpen(Page.AI) } }
             item { Spacer(Modifier.height(16.dp)) }
-            item { SettingsLink("Remote access", remoteSummary, Icons.Default.Link, segment = Segment.First) { onOpen(Page.REMOTE) } }
+            if (sync != null) item { SettingsLink("Sync", syncSummary, Icons.Default.Sync, segment = Segment.First) { onOpen(Page.SYNC) } }
+            item { SettingsLink("Remote access", remoteSummary, Icons.Default.Link, segment = if (sync != null) Segment.Middle else Segment.First) { onOpen(Page.REMOTE) } }
             item { SettingsLink("Export and import", "Back up or restore your data", Icons.Default.FileDownload, segment = Segment.Middle) { onOpen(Page.DATA) } }
             item { SettingsLink("Updates", updateSummary, Icons.Default.SystemUpdate, segment = Segment.Middle) { onOpen(Page.UPDATES) } }
             item { SettingsLink("Activity log", "What Artha did in the background", Icons.Default.History, segment = Segment.Last) { onOpen(Page.LOG) } }

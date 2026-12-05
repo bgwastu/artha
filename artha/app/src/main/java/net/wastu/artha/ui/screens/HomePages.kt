@@ -55,6 +55,7 @@ internal fun HomePages(
                 )
                 Page.CATEGORIES -> CategoriesScreen(viewModel, onBack = onBack)
                 Page.AI -> AiScreen(viewModel, onBack = onBack)
+                Page.SYNC -> SyncScreen(onBack = onBack)
                 Page.REMOTE -> RemoteAccessScreen(onBack = onBack)
                 Page.DATA -> DataScreen(viewModel, onBack = onBack)
                 Page.REVIEW -> CategoryReviewScreen(

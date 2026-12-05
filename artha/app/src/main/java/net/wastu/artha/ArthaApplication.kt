@@ -12,11 +12,15 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Provider
@@ -29,6 +33,7 @@ import net.wastu.artha.data.analysis.AnalysisStore
 import net.wastu.artha.data.analysis.SpendingRepository
 import net.wastu.artha.data.analysis.SpendingState
 import net.wastu.artha.data.attention.AttentionRepository
+import net.wastu.artha.data.cloud.CloudSync
 import net.wastu.artha.data.demo.DemoLedger
 import net.wastu.artha.data.ingestion.GojekProviderAdapter
 import net.wastu.artha.data.ingestion.GrabProviderAdapter
@@ -64,6 +69,7 @@ class ArthaApplication : Application() {
     val providerPreferences by lazy { ProviderPreferences(applicationContext) }
     val attention by lazy { AttentionRepository(providerPreferences, applicationScope) }
     val analysisStore by lazy { AnalysisStore(applicationContext) }
+    val cloudSync by lazy { CloudSync(applicationContext, ledger, analysisStore, enabled = !BuildConfig.DEMO) }
     private val rootFiles by lazy { RootFileReader(applicationContext) }
     val ingestion by lazy {
         val files = rootFiles
@@ -138,6 +144,18 @@ class ArthaApplication : Application() {
         if (providerPreferences.jagoPinCheck.value.status == JagoPinStatus.UNVERIFIED) {
             providerPreferences.recordJagoPinCheck(JagoPinStatus.UNVERIFIED, reason)
         }
+    }
+
+    /** Exchanges changes with the person's own sync Worker, if they set one up. */
+    fun syncCloud(): Job = applicationScope.launch { cloudSync.sync() }
+
+    /** New payments and edits go out once they settle. */
+    @OptIn(FlowPreview::class)
+    private suspend fun syncCloudAfterChanges() {
+        merge(
+            analysisStore.snapshot.drop(1).map {},
+            spending.state.filterIsInstance<SpendingState.Ready>().distinctUntilChangedBy { it.transactions.size }.drop(1).map {},
+        ).debounce(CLOUD_SYNC_DELAY_MILLIS).collect { cloudSync.sync() }
     }
 
     /**
@@ -231,8 +249,9 @@ class ArthaApplication : Application() {
         super.onCreate()
         ArthaLog.install(java.io.File(filesDir, "logs"))
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: Activity) { startedActivities++ }
-            override fun onActivityStopped(activity: Activity) { startedActivities-- }
+            // Coming to the front picks up what other devices did; leaving sends what happened here.
+            override fun onActivityStarted(activity: Activity) { if (startedActivities++ == 0) syncCloud() }
+            override fun onActivityStopped(activity: Activity) { if (--startedActivities == 0) syncCloud() }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
@@ -246,6 +265,7 @@ class ArthaApplication : Application() {
             BackgroundSyncScheduler.schedule(this)
             applicationScope.launch { notificationAccess.ensureGranted() }
             AppUpdateScheduler.schedule(this)
+            applicationScope.launch { syncCloudAfterChanges() }
             applicationScope.launch {
                 if (updater.isCheckDue(AppUpdateScheduler.INTERVAL_MILLIS)) {
                     updater.update(install = false)
@@ -299,6 +319,7 @@ class ArthaApplication : Application() {
     }
 
     private companion object {
+        const val CLOUD_SYNC_DELAY_MILLIS = 3_000L
         const val NOTIFICATION_SYNC_DELAY_MILLIS = 4_000L
         const val NOTIFICATION_SYNC_MIN_GAP_MILLIS = 2 * 60_000L
     }
