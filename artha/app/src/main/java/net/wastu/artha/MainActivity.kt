@@ -1,9 +1,7 @@
 package net.wastu.artha
 
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,10 +29,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (!isDebuggable) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
         if (BuildConfig.DEMO) keepAnimationsOn()
         val initialDest = intent?.getStringExtra("extra_destination")
         val application = application as ArthaApplication
