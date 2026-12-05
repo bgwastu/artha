@@ -55,6 +55,7 @@ android {
         // Installs beside the real app with its own data, filled with invented transactions and with sync off.
         create("demo") {
             initWith(getByName("debug"))
+            matchingFallbacks += "debug"
             applicationIdSuffix = ".demo"
             versionNameSuffix = "-demo"
             buildConfigField("boolean", "DEMO", "true")
