@@ -5,6 +5,8 @@ build/
 .gradle/
 local.properties
 app/build/
+node_modules/
+.wrangler/
 
 # Sensitive personal data & extracted dumps
 *-data/

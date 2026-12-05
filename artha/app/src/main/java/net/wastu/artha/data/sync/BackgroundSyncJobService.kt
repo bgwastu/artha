@@ -49,6 +49,8 @@ class BackgroundSyncJobService : JobService() {
                     AnalysisWidgetProvider.triggerUpdate(app)
                     TransactionsWidgetProvider.triggerUpdate(app)
                 }
+                // Needs no root, and reports its own failures.
+                app.cloudSync.sync()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (t: Exception) {

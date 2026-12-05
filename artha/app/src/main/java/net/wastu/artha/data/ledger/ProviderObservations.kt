@@ -74,6 +74,9 @@ object ProviderObservations {
         return Revision(tx, time)
     }
 
+    /** Throws when [record] claims to be a revision but this version cannot read it. */
+    fun requireReadable(record: UnifiedTransaction) { revision(record) }
+
     fun validate(records: List<UnifiedTransaction>) {
         val originals = records.filterNot(::isObservation).mapTo(mutableSetOf()) { it.key }
         for (record in records.filter(::isObservation)) require(revision(record).transaction.key in originals) { "Provider observation is missing its original ledger row" }

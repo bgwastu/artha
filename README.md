@@ -11,6 +11,7 @@ Artha helps people in Indonesia understand their spending on rooted Android phon
 - **Category review:** Step through uncategorized transactions with back and undo, or categorize a whole month by merchant.
 - **AI categorization (optional):** Bring your own OpenAI-compatible endpoint. Merchant names and amounts are sent to it, so it is off until you configure it.
 - **Remote access (optional):** A public Cloudflare link for AI agents and scripts to read your data. Anyone with the link can read it.
+- **Sync (optional):** Two-way sync between your devices through a Cloudflare Worker you deploy yourself, encrypted on the phone.
 - **Export and import:** JSONL backup of your ledger and edits.
 - **Homescreen widgets:** Recent transactions and monthly spending.
 
@@ -20,6 +21,10 @@ Artha helps people in Indonesia understand their spending on rooted Android phon
 - **Shopee (Marketplace, Food & Digital Products):** Uses the app's saved session cookies to fetch order history and match Jago payments.
 - **Gojek & GoPay:** Imports locally saved Gojek orders and payments identified in Jago history.
 - **Grab:** Decrypts the app's local session to fetch ride routes, GrabFood orders, and GrabPay history directly.
+
+## Sync
+
+Deploy the Worker to your own Cloudflare account (the free plan works) with [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/bgwastu/artha/tree/main/sync) or `cd sync && npx wrangler deploy`. Enter its address in **Settings > Sync**, then use **Copy device link** to add other devices. The first device to connect owns the Worker. If you lose the key, delete the Worker and deploy it again.
 
 ## Build
 
