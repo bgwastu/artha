@@ -2,20 +2,19 @@ name: Release
 on:
   push:
     branches: [main]
+    # Only what ends up in the APK. After fixing the release tooling itself, run the workflow by hand.
     paths:
       - 'artha/app/src/main/**'
       - 'artha/app/src/release/**'
       - 'artha/app/*.gradle*'
       - 'artha/app/proguard*.pro'
       - 'artha/ingestion/**'
+      - '!artha/ingestion/src/test/**'
       - 'artha/*.gradle*'
       - 'artha/gradle.properties'
       - 'artha/gradle/**'
       - 'artha/gradlew'
-      - 'artha/gradlew.bat'
-      - 'artha/buildSrc/**'
-      - 'tools/release/**'
-      - '.github/workflows/release.yml'
+  workflow_dispatch:
 permissions:
   contents: write
 concurrency:
@@ -23,6 +22,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   android:
+    # Skipped in forks without their own signing key.
+    if: github.ref == 'refs/heads/main' && vars.ANDROID_CERTIFICATE_SHA256 != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -31,17 +32,17 @@ jobs:
       ARTHA_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       ARTHA_ANDROID_CERTIFICATE_SHA256: ${{ vars.ANDROID_CERTIFICATE_SHA256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: platforms;android-36 build-tools;36.0.0
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - id: version
         run: |
           number=$(git rev-list --count HEAD)
