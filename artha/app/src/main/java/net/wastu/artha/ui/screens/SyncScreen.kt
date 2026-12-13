@@ -133,7 +133,7 @@ internal fun SyncScreen(onBack: () -> Unit) {
                             state = address,
                             label = { Text("Worker address") },
                             labelPosition = TextFieldLabelPosition.Above(),
-                            placeholder = { Text("artha-sync.you.workers.dev") },
+                            placeholder = { Text("artha.you.workers.dev") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                             lineLimits = TextFieldLineLimits.SingleLine, enabled = !status.syncing,
                             modifier = Modifier.fillMaxWidth(),
