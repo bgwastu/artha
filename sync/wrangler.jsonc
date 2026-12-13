@@ -4,6 +4,9 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": true,
   "preview_urls": false,
+  // MCP links carry the sync key in the path, so request logs stay off.
+  "observability": { "enabled": false },
+  "assets": { "directory": "./public" },
   "durable_objects": { "bindings": [{ "name": "HUB", "class_name": "Hub" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Hub"] }]
 }

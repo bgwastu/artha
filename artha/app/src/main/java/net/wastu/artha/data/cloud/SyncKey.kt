@@ -56,22 +56,16 @@ class SyncKey(val secret: String) {
     }
 }
 
-/** A Worker address, plus the sync key when it was copied from another device. */
-data class SyncLink(val url: String, val secret: String?) {
-    override fun toString() = if (secret == null) url else "$url#$secret"
-
-    companion object {
-        fun parse(input: String): SyncLink {
-            val text = input.trim()
-            val address = text.substringBefore('#').trimEnd('/').removeSuffix("/sync")
-            val url = if ("://" in address) address else "https://$address"
-            val uri = runCatching { URI(url) }.getOrNull()
-            require(uri != null && uri.scheme == "https" && !uri.host.isNullOrBlank() && '.' in uri.host && uri.query == null) {
-                "Enter your Worker's https address"
-            }
-            val secret = text.substringAfter('#', "").ifBlank { null }
-            require(secret == null || runCatching { SyncKey(secret) }.isSuccess) { "This device link is incomplete. Copy it again" }
-            return SyncLink(url, secret)
-        }
+/** The Worker's https address from what the person typed, with or without `https://`. */
+fun workerUrl(input: String): String {
+    val address = input.trim().substringBefore('#').trimEnd('/').removeSuffix("/sync")
+    val url = if ("://" in address) address else "https://$address"
+    val uri = runCatching { URI(url) }.getOrNull()
+    require(uri != null && uri.scheme == "https" && !uri.host.isNullOrBlank() && '.' in uri.host && uri.query == null) {
+        "Enter your Worker's https address"
     }
+    return url
 }
+
+/** What QR codes call the Worker: its host, plus the port if there is one. */
+fun workerHost(url: String): String = URI(url).authority

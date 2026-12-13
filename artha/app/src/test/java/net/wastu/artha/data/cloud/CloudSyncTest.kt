@@ -97,7 +97,7 @@ class CloudSyncTest {
 
         suspend fun sync(hub: SyncTransport) = engine(hub).run()
 
-        private fun engine(hub: SyncTransport) = SyncEngine(key, ledger, analysis, hub, state, save = {})
+        private fun engine(hub: SyncTransport) = SyncEngine(key, key.token, ledger, analysis, hub, state, save = {})
     }
 
     private fun payment(id: String, description: String = "Warung $id") = UnifiedTransaction(
@@ -123,13 +123,11 @@ class CloudSyncTest {
     }
 
     @Test
-    fun deviceLinksCarryTheAddressAndKey() {
-        assertEquals(SyncLink("https://artha-sync.example.workers.dev", null), SyncLink.parse(" artha-sync.example.workers.dev/sync/ "))
-        val link = SyncLink("https://artha-sync.example.workers.dev", key.secret)
-        assertEquals(link, SyncLink.parse(link.toString()))
-        assertThrows(IllegalArgumentException::class.java) { SyncLink.parse("http://artha-sync.example.workers.dev") }
-        assertThrows(IllegalArgumentException::class.java) { SyncLink.parse("${link}x") }
-        assertThrows(IllegalArgumentException::class.java) { SyncLink.parse("nonsense") }
+    fun workerAddressesAreHttpsHosts() {
+        assertEquals("https://artha-sync.example.workers.dev", workerUrl(" artha-sync.example.workers.dev/sync/ "))
+        assertEquals("localhost.dev:8787", workerHost(workerUrl("https://localhost.dev:8787")))
+        assertThrows(IllegalArgumentException::class.java) { workerUrl("http://artha-sync.example.workers.dev") }
+        assertThrows(IllegalArgumentException::class.java) { workerUrl("nonsense") }
     }
 
     @Test
@@ -227,6 +225,6 @@ class CloudSyncTest {
         val hub = Hub()
         Device(key).join(hub)
         val failure = runCatching { Device(SyncKey.generate()).join(hub) }.exceptionOrNull()
-        assertNotNull(failure as? SyncException)
+        assertNotNull(failure as? NotLinkedException)
     }
 }

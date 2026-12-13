@@ -17,7 +17,6 @@ import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -32,13 +31,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.wastu.artha.ArthaApplication
 import net.wastu.artha.BuildConfig
-import net.wastu.artha.api.service.ApiServerController
-import net.wastu.artha.api.tunnel.TunnelState
 import net.wastu.artha.core.update.UpdateState
 import net.wastu.artha.data.attention.AttentionScope
 import net.wastu.artha.data.export.LedgerExportStorage
@@ -55,15 +51,8 @@ internal fun SettingsScreen(
     onOpen: (Page) -> Unit,
 ) {
     val snapshot by viewModel?.analysisSnapshot.collectOrDefault(null)
-    val tunnelState by ApiServerController.tunnelState.collectAsStateWithLifecycle()
     val config = snapshot?.aiConfig
     val aiSummary = if (config != null && config.baseUrl.isNotBlank() && config.apiKey.isNotBlank() && config.model.isNotBlank()) "On" else "Not set up"
-    val remoteSummary = when (tunnelState) {
-        is TunnelState.Active -> "Link is live"
-        is TunnelState.Starting -> "Creating link"
-        is TunnelState.Failed -> "Could not connect"
-        is TunnelState.Inactive -> "Off"
-    }
     val context = LocalContext.current
     val app = context.applicationContext as? ArthaApplication
     // The demo never sends its made-up ledger anywhere.
@@ -103,8 +92,7 @@ internal fun SettingsScreen(
             item { SettingsLink("AI categorization", aiSummary, Icons.Default.SettingsSuggest, segment = Segment.Last) { onOpen(Page.AI) } }
             item { Spacer(Modifier.height(16.dp)) }
             if (sync != null) item { SettingsLink("Sync", syncSummary, Icons.Default.Sync, segment = Segment.First) { onOpen(Page.SYNC) } }
-            item { SettingsLink("Remote access", remoteSummary, Icons.Default.Link, segment = if (sync != null) Segment.Middle else Segment.First) { onOpen(Page.REMOTE) } }
-            item { SettingsLink("Export and import", "Back up or restore your data", Icons.Default.FileDownload, segment = Segment.Middle) { onOpen(Page.DATA) } }
+            item { SettingsLink("Export and import", "Back up or restore your data", Icons.Default.FileDownload, segment = if (sync != null) Segment.Middle else Segment.First) { onOpen(Page.DATA) } }
             item { SettingsLink("Updates", updateSummary, Icons.Default.SystemUpdate, segment = Segment.Middle) { onOpen(Page.UPDATES) } }
             item { SettingsLink("Activity log", "What Artha did in the background", Icons.Default.History, segment = Segment.Last) { onOpen(Page.LOG) } }
             item { Spacer(Modifier.height(16.dp)) }

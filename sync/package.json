@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "test": "node --test",
+    "build:web": "cargo build --manifest-path ../core/Cargo.toml -p artha-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --no-typescript --out-dir public/pkg ../core/target/wasm32-unknown-unknown/release/artha_wasm.wasm"
   },
   "devDependencies": {
     "wrangler": "^4.171.0"
