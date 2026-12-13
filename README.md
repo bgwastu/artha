@@ -24,9 +24,17 @@ Artha helps people in Indonesia understand their spending on rooted Android phon
 
 ## Sync
 
-Deploy the Worker to your own Cloudflare account (the free plan works) with [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/bgwastu/artha/tree/main/sync) or `cd sync && npx wrangler deploy`. Enter its address in **Settings > Sync** on your first phone; that phone owns the Worker. To add another phone, enter the same address there and scan the code it shows with **Link a device** on a phone that already syncs. Each device can be logged out from that list. If every linked device is lost, the data cannot be decrypted: delete the Worker and deploy it again. If your Worker was deployed before device linking existed, deploy it again.
+Deploy the Worker to your own Cloudflare account (the free plan works); there is no configuration to edit, and it appears at `artha.<your-subdomain>.workers.dev`. Pick one:
 
-Open the Worker's address in a browser and scan its code the same way to see your payments on the web, change their categories and notes, manage your category lists and edit the AI's personal context. They are decrypted in the browser by the Rust core in `core/`; the Worker only stores encrypted data. After changing `core/`, run `npm run build:web` in `sync/` (needs Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130).
+- [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/bgwastu/artha/tree/main/sync).
+- From your machine: `cd sync && npm ci && npx wrangler deploy`.
+- From GitHub Actions: fork this repository, enable Actions, add the repository secret `CLOUDFLARE_API_TOKEN` ([create it](https://dash.cloudflare.com/?to=/:account/api-tokens&permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%5D&name=artha-github-actions); also add `CLOUDFLARE_ACCOUNT_ID` if the token can reach several accounts) and run the **Web** workflow. After that, pushes to `main` that change `sync/` or `core/` are tested and deployed.
+
+A Worker deployed earlier is named `artha-sync`; add `--name artha-sync` to keep updating it.
+
+Enter the address in **Settings > Sync** on your first phone; that phone owns the Worker. To add another phone, enter the same address there and scan the code it shows with **Link a device** on a phone that already syncs. Each device can be logged out from that list. If every linked device is lost, the data cannot be decrypted: delete the Worker and deploy it again. If your Worker was deployed before device linking existed, deploy it again.
+
+Open the Worker's address in a browser and scan its code the same way to see your payments on the web, change their categories and notes, manage your category lists and edit the AI's personal context. They are decrypted in the browser by the Rust core in `core/`; the Worker only stores encrypted data. After changing `core/`, run `npm run build:web` in `sync/` (needs Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130) and commit `public/pkg` and `core.sha256`.
 
 To connect an AI assistant, turn on MCP on the Sync screen (or in the web app's Settings) and copy the link. It can search and summarize payments, and change their categories, types and notes, your category lists and the AI knowledge text; amounts and dates stay as imported. It is off by default. The link carries your key and the Worker decrypts your data to answer, so anyone with the link can read and edit; turning MCP off ends it.
 

@@ -1,13 +1,14 @@
 {
-  "name": "artha-sync",
+  "name": "artha",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "test": "node --test",
-    "build:web": "cargo build --manifest-path ../core/Cargo.toml -p artha-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --no-typescript --out-dir public/pkg ../core/target/wasm32-unknown-unknown/release/artha_wasm.wasm"
+    "build:web": "sh build-web.sh"
   },
+  "engines": { "node": ">=22.12" },
   "devDependencies": {
     "wrangler": "^4.171.0"
   }

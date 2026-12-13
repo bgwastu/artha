@@ -1,0 +1,65 @@
+name: Web
+on:
+  push:
+    branches: [main]
+    paths: ['sync/**', 'core/**', '.github/workflows/web.yml']
+  pull_request:
+    paths: ['sync/**', 'core/**', '.github/workflows/web.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: artha-web-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.93.1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sync/package-lock.json
+      - name: Install Rust and wasm-bindgen
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c rustfmt,clippy -t wasm32-unknown-unknown
+          name=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          curl -sSfLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$name.tar.gz"
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $name.tar.gz" | sha256sum -c
+          tar -xzf "$name.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1 "$name/wasm-bindgen"
+      - name: Check the Rust core
+        working-directory: core
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p artha-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo test --workspace
+      - name: Build and test the web app
+        working-directory: sync
+        run: |
+          npm ci
+          npm run build:web
+          if ! git diff --quiet -- core.sha256; then
+            echo "::error::sync/public/pkg is out of date. Run 'npm run build:web' in sync/ and commit the result."
+            exit 1
+          fi
+          npm test
+          npx wrangler deploy --dry-run
+      - name: Deploy
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        working-directory: sync
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::warning::Not deployed. Add a CLOUDFLARE_API_TOKEN repository secret to deploy from GitHub."
+            exit 0
+          fi
+          # Run logs of a public repository are public, so the Worker's address is left out of them.
+          npx wrangler deploy | sed -E 's#https://[^ ]+\.workers\.dev#(your Worker address)#g'
