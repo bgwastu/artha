@@ -1,0 +1,4 @@
+# Made-up test vectors (the sync key is the bytes 0..31), not secrets.
+artha/app/src/test/java/net/wastu/artha/data/cloud/DeviceLinkTest.kt:generic-api-key:14
+artha/app/src/test/java/net/wastu/artha/data/cloud/DeviceLinkTest.kt:generic-api-key:46
+core/artha-core/tests/fixtures/demo.json:generic-api-key:1

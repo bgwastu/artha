@@ -10,14 +10,15 @@ room = "2.8.4"
 coroutines = "1.10.2"
 libsu = "6.0.0"
 brotli = "0.1.2"
-orgJson = "20240303"
+androidJson = "0.0.20131108.vaadin1"
 junit = "4.13.2"
 androidxJunit = "1.3.0"
 androidxTest = "1.7.0"
 testRunner = "1.7.0"
 espresso = "3.7.0"
-ktor = "3.1.1"
 koalaplot = "0.9.0"
+camerax = "1.7.0"
+zxing = "3.5.4"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core" }
@@ -40,15 +41,17 @@ coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-androi
 coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 libsu-core = { module = "com.github.topjohnwu.libsu:core", version.ref = "libsu" }
 brotli-dec = { module = "org.brotli:dec", version.ref = "brotli" }
-json-test = { module = "org.json:json", version.ref = "orgJson" }
+json-test = { module = "com.vaadin.external.google:android-json", version.ref = "androidJson" }
 junit = { module = "junit:junit", version.ref = "junit" }
 androidx-test-junit = { module = "androidx.test.ext:junit", version.ref = "androidxJunit" }
 androidx-test-core = { module = "androidx.test:core-ktx", version.ref = "androidxTest" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "testRunner" }
 espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
-ktor-server-core = { module = "io.ktor:ktor-server-core", version.ref = "ktor" }
-ktor-server-cio = { module = "io.ktor:ktor-server-cio", version.ref = "ktor" }
 koalaplot-core = { module = "io.github.koalaplot:koalaplot-core", version.ref = "koalaplot" }
+camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

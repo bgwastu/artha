@@ -22,28 +22,44 @@ fun interface SyncTransport {
     suspend fun post(token: String, body: String): SyncReply
 }
 
-class HttpSyncTransport(private val url: String) : SyncTransport {
-    override suspend fun post(token: String, body: String): SyncReply = withContext(Dispatchers.IO) {
-        val connection = URL("$url/sync").openConnection() as HttpURLConnection
+/** The Worker's HTTP API. [token] is null only for collecting a QR code's answer. */
+fun interface WorkerApi {
+    suspend fun call(method: String, path: String, token: String?, body: String?): SyncReply
+}
+
+fun WorkerApi.syncTransport() = SyncTransport { token, body -> call("POST", "/sync", token, body) }
+
+class HttpWorkerApi(private val url: String) : WorkerApi {
+    override suspend fun call(method: String, path: String, token: String?, body: String?): SyncReply = withContext(Dispatchers.IO) {
+        val connection = URL("$url$path").openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "POST"
+            connection.requestMethod = method
             // The token is only for the address the person entered.
             connection.instanceFollowRedirects = false
+            connection.useCaches = false
             connection.connectTimeout = 15_000
             connection.readTimeout = 60_000
-            connection.doOutput = true
-            connection.setRequestProperty("Authorization", "Bearer $token")
-            connection.setRequestProperty("Content-Type", "application/json")
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            connection.setFixedLengthStreamingMode(bytes.size)
-            connection.outputStream.use { it.write(bytes) }
+            if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+            }
             val status = connection.responseCode
-            SyncReply(status, if (status == 200) connection.inputStream.use { it.readBytes().toString(Charsets.UTF_8) } else "")
+            val stream = if (status < 400) connection.inputStream else connection.errorStream
+            SyncReply(status, stream?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty())
         } finally {
             connection.disconnect()
         }
     }
 }
+
+/** The Worker no longer knows this device's token: it was logged out, or never linked. */
+class NotLinkedException : Exception(NOT_LINKED)
+
+const val NOT_LINKED = "This device isn't linked to your sync Worker. Link it again from a phone that's syncing"
 
 /** What this device believes the Worker holds for one item. */
 internal data class Mark(val ts: Long, val hash: String)
@@ -88,11 +104,15 @@ internal class SyncStateFile(private val file: File) {
  */
 internal class SyncEngine(
     private val key: SyncKey,
+    /** This device's own token for the Worker. */
+    private val token: String,
     private val ledger: LedgerRepository,
     private val analysis: AnalysisStore,
     private val transport: SyncTransport,
     private val state: SyncState,
     private val save: (SyncState) -> Unit,
+    /** Shown in the list of linked devices. */
+    private val device: String? = null,
 ) {
     private class Record(val id: String, val ts: Long, val data: String) {
         fun json(): JSONObject = JSONObject().put("id", id).put("ts", ts).put("data", data)
@@ -203,16 +223,16 @@ internal class SyncEngine(
 
     /** Null when the Worker's storage is not the one this device remembers; the state then starts over. */
     private suspend fun request(since: Long, changes: List<Record>): Reply? {
-        val body = JSONObject().put("epoch", state.epoch ?: JSONObject.NULL).put("since", since)
+        val body = JSONObject().put("epoch", state.epoch ?: JSONObject.NULL).put("since", since).put("device", device)
             .put("changes", JSONArray().apply { changes.forEach { put(it.json()) } })
         val response = try {
-            transport.post(key.token, body.toString())
+            transport.post(token, body.toString())
         } catch (e: IOException) {
             throw SyncException("Could not reach your sync Worker. Check the address and your connection", e)
         }
         when (response.status) {
             200 -> Unit
-            401 -> throw SyncException("This Worker already uses another sync key. Paste the device link from your other device")
+            401 -> throw NotLinkedException()
             404 -> throw SyncException(NOT_A_WORKER)
             else -> throw SyncException("Your sync Worker answered with error ${response.status}")
         }

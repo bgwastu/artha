@@ -1,4 +1,3 @@
-import java.security.MessageDigest
 
 plugins {
     alias(libs.plugins.android.application)
@@ -75,8 +74,6 @@ android {
         buildConfig = true
     }
     packaging {
-        // cloudflared must be extracted to nativeLibraryDir so Android 10+ lets us exec it.
-        jniLibs.useLegacyPackaging = true
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         resources.merges += "/META-INF/services/**"
     }
@@ -85,55 +82,13 @@ android {
         // The scaffold deliberately pins a verified API 36 toolchain. Version notices
         // are upgrade suggestions; correctness and accessibility checks remain strict.
         disable += listOf("OldTargetApi", "AndroidGradlePluginVersion", "GradleDependency", "NewerVersionAvailable")
-        // Artha ships an arm64 cloudflared and needs root, so Chrome OS (x86) support is intentionally absent.
+        // Artha needs root and ships arm64 only, so Chrome OS (x86) support is intentionally absent.
         disable += "ChromeOsAbiSupport"
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
 }
-
-val cloudflaredVersion = "2026.10.3"
-// SHA-256 of cloudflared-linux-arm64 for cloudflaredVersion; the build refuses anything else.
-val cloudflaredSha256 = "89297ebfb9e8c99c0dc013a1140601453cf3798d8306c5591651f4a3f5210be8"
-val cloudflaredLib = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libcloudflared.so").asFile
-val fetchCloudflared by tasks.registering {
-    outputs.file(cloudflaredLib)
-    onlyIf { !cloudflaredLib.exists() }
-    doLast {
-        val partial = cloudflaredLib.parentFile.resolve("${cloudflaredLib.name}.part")
-        cloudflaredLib.parentFile.mkdirs()
-        partial.delete()
-        try {
-            uri("https://github.com/cloudflare/cloudflared/releases/download/$cloudflaredVersion/cloudflared-linux-arm64")
-                .toURL().openStream().use { input -> partial.outputStream().use { input.copyTo(it) } }
-            val actual = sha256(partial)
-            if (actual != cloudflaredSha256) {
-                cloudflaredLib.delete()
-                throw GradleException(
-                    "cloudflared $cloudflaredVersion checksum mismatch: expected $cloudflaredSha256 but got $actual",
-                )
-            }
-            partial.copyTo(cloudflaredLib, overwrite = true)
-        } finally {
-            partial.delete()
-        }
-    }
-}
-
-fun sha256(file: java.io.File): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    file.inputStream().use { input ->
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            val read = input.read(buffer)
-            if (read <= 0) break
-            digest.update(buffer, 0, read)
-        }
-    }
-    return digest.digest().joinToString("") { "%02x".format(it) }
-}
-tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(fetchCloudflared) }
 
 kotlin {
     compilerOptions {
@@ -161,9 +116,11 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.libsu.core)
     implementation(libs.brotli.dec)
-    implementation(libs.ktor.server.core)
-    implementation(libs.ktor.server.cio)
     implementation(libs.koalaplot.core)
+    implementation(libs.camera.camera2)
+    implementation(libs.camera.lifecycle)
+    implementation(libs.camera.view)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

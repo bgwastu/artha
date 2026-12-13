@@ -105,7 +105,7 @@ internal fun WholeMonthPane(
 }
 
 /** The four categories used most for [type] in the ledger, padded with the defaults. */
-private fun mostUsedCategories(
+internal fun mostUsedCategories(
     rows: List<UnifiedTransaction>,
     snapshot: AnalysisSnapshot,
     type: TransactionType,

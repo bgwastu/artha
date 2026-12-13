@@ -10,8 +10,8 @@ Artha helps people in Indonesia understand their spending on rooted Android phon
 - **Analysis:** Monthly expenses and income by category, compared with the previous month. Expenses and income have separate category lists.
 - **Category review:** Step through uncategorized transactions with back and undo, or categorize a whole month by merchant.
 - **AI categorization (optional):** Bring your own OpenAI-compatible endpoint. Merchant names and amounts are sent to it, so it is off until you configure it.
-- **Remote access (optional):** A public Cloudflare link for AI agents and scripts to read your data. Anyone with the link can read it.
 - **Sync (optional):** Two-way sync between your devices through a Cloudflare Worker you deploy yourself, encrypted on the phone.
+- **Web and MCP (with sync):** Use Artha in a browser, and optionally let an AI assistant read and edit your payments.
 - **Export and import:** JSONL backup of your ledger and edits.
 - **Homescreen widgets:** Recent transactions and monthly spending.
 
@@ -24,11 +24,15 @@ Artha helps people in Indonesia understand their spending on rooted Android phon
 
 ## Sync
 
-Deploy the Worker to your own Cloudflare account (the free plan works) with [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/bgwastu/artha/tree/main/sync) or `cd sync && npx wrangler deploy`. Enter its address in **Settings > Sync**, then use **Copy device link** to add other devices. The first device to connect owns the Worker. If you lose the key, delete the Worker and deploy it again.
+Deploy the Worker to your own Cloudflare account (the free plan works) with [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/bgwastu/artha/tree/main/sync) or `cd sync && npx wrangler deploy`. Enter its address in **Settings > Sync** on your first phone; that phone owns the Worker. To add another phone, enter the same address there and scan the code it shows with **Link a device** on a phone that already syncs. Each device can be logged out from that list. If every linked device is lost, the data cannot be decrypted: delete the Worker and deploy it again. If your Worker was deployed before device linking existed, deploy it again.
+
+Open the Worker's address in a browser and scan its code the same way to see your payments on the web, change their categories and notes, manage your category lists and edit the AI's personal context. They are decrypted in the browser by the Rust core in `core/`; the Worker only stores encrypted data. After changing `core/`, run `npm run build:web` in `sync/` (needs Rust with the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` 0.2.130).
+
+To connect an AI assistant, turn on MCP on the Sync screen (or in the web app's Settings) and copy the link. It can search and summarize payments, and change their categories, types and notes, your category lists and the AI knowledge text; amounts and dates stay as imported. It is off by default. The link carries your key and the Worker decrypts your data to answer, so anyone with the link can read and edit; turning MCP off ends it.
 
 ## Build
 
-Use JDK 21: `./gradlew -p artha testDebugUnitTest assembleDebug`. Reading provider data needs root.
+Use JDK 21: `./gradlew -p artha testDebugUnitTest assembleDebug`. Reading provider data needs root. Test the Rust core with `cargo test --manifest-path core/Cargo.toml`.
 
 For demos, `./gradlew -p artha assembleDemo` builds "Artha Demo" (`net.wastu.artha.demo`). It installs beside the real app with its own empty data, rebuilds itself each day with a year of invented transactions ending today, and never syncs, so your real ledger is not touched.
 
