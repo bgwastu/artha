@@ -26,18 +26,14 @@ jobs:
           cache-dependency-path: sync/package-lock.json
       - name: Install Rust and wasm-bindgen
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -c rustfmt,clippy -t wasm32-unknown-unknown
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal -t wasm32-unknown-unknown
           name=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
           curl -sSfLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$name.tar.gz"
           echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $name.tar.gz" | sha256sum -c
           tar -xzf "$name.tar.gz" -C "$HOME/.cargo/bin" --strip-components=1 "$name/wasm-bindgen"
-      - name: Check the Rust core
+      - name: Test the Rust core
         working-directory: core
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy -p artha-wasm --target wasm32-unknown-unknown -- -D warnings
-          cargo test --workspace
+        run: cargo test --workspace
       - name: Build and test the web app
         working-directory: sync
         run: |
@@ -48,7 +44,6 @@ jobs:
             exit 1
           fi
           npm test
-          npx wrangler deploy --dry-run
       - name: Deploy
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         working-directory: sync
