@@ -13,7 +13,6 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
@@ -58,7 +57,6 @@ private enum class ReviewMode(val label: String) { NEEDS_REVIEW("Needs review"),
 
 private data class ReviewData(val order: List<String>, val items: Map<String, ReviewItem>)
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryReviewScreen(
     viewModel: ArthaViewModel,
@@ -164,12 +162,14 @@ private fun NeedsReviewPane(
         val grouped = if (applyToSimilar) similar else emptyList()
         viewModel.confirmCategory(item.tx, category) {}
         grouped.forEach { key -> loaded.items[key]?.let { viewModel.confirmCategory(it.tx, category) {} } }
-        session = state.apply(category, grouped)
+        val applied = state.apply(category, grouped)
+        session = applied
         if (grouped.isNotEmpty()) scope.launch {
             snackbar.currentSnackbarData?.dismiss()
             val result = snackbar.showSnackbar("$category applied to ${grouped.size + 1} payments", actionLabel = "Undo", duration = SnackbarDuration.Long)
             if (result == SnackbarResult.ActionPerformed) {
-                val (reverted, cleared) = (session ?: return@launch).undo()
+                // Undo this step, not whatever the user did since.
+                val (reverted, cleared) = (session ?: return@launch).undo(applied.history.last())
                 cleared.forEach(viewModel::clearClassification)
                 session = reverted
             }
@@ -185,8 +185,10 @@ private fun NeedsReviewPane(
         onSkip = { session = state.skip() },
         onBack = { session = state.back() },
         onSaveNote = { note ->
-            viewModel.setUserNote(item.tx, note) {}
-            viewModel.recategorize(RecategorizeScope.Payment(item.tx.key, replaceManual = true))
+            // The request reads the saved note, so ask only once it is stored.
+            viewModel.setUserNote(item.tx, note) { saved ->
+                if (saved.isSuccess) viewModel.recategorize(RecategorizeScope.Payment(item.tx.key, replaceManual = true))
+            }
             session = state.skip()
         },
     )

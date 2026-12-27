@@ -1,7 +1,5 @@
 package net.wastu.artha.data.ingestion
 
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.math.BigDecimal
 import java.net.URI
 import java.time.Instant
@@ -9,14 +7,13 @@ import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
 import java.util.Base64
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.CancellationException
 import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.Money
@@ -34,7 +31,7 @@ object GojekProviderParser {
         "GORIDE", "GOCAR", "GOFOOD", "GOSEND", "GOBLUEBIRD", "COLLECT", "GOPAY_MERCHANT", "MERCHANT_PAYMENT",
     )
     const val ORDERS_URL = "https://api.gojekapi.com/orderbff/v1/customer/card/history?limit=20"
-    const val MAX_BODY_BYTES = 4 * 1024 * 1024
+    const val TOO_LARGE = "Gojek response exceeds the import size limit"
 
     enum class CacheKind { PAYMENTS, DETAILS, ORDERS }
     data class CacheEntry(val url: String, val kind: CacheKind, val status: Int, val encoding: String, val receivedMillis: Long)
@@ -70,7 +67,7 @@ object GojekProviderParser {
 
     fun decodeBody(bytes: ByteArray, encoding: String, checkpoint: () -> Unit = {}): JSONObject {
         checkpoint()
-        schema(bytes.size <= MAX_BODY_BYTES, "Gojek response exceeds the import size limit")
+        schema(bytes.size <= MAX_BODY_BYTES, TOO_LARGE)
         return try {
             val input = when (encoding.trim().lowercase(Locale.ROOT)) {
                 "", "identity" -> if (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) GZIPInputStream(bytes.inputStream()) else bytes.inputStream()
@@ -78,34 +75,13 @@ object GojekProviderParser {
                 "br" -> BrotliInputStream(bytes.inputStream())
                 else -> throw ProviderReadException(AccountStatus.ERROR, "Gojek response has an unsupported content encoding")
             }
-            val text = readBounded(input, checkpoint).toString(Charsets.UTF_8)
+            val text = input.readBounded(TOO_LARGE, checkpoint, checkpoint).toString(Charsets.UTF_8)
             checkpoint()
             JSONObject(text).also { checkpoint() }
         }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (e: ProviderReadException) { throw e }
         catch (_: Exception) { throw ProviderReadException(AccountStatus.ERROR, "Gojek response is missing or unrecognized") }
-    }
-
-    fun readBounded(input: InputStream, checkpoint: () -> Unit = {}): ByteArray = input.use { stream ->
-        val result = ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (true) {
-            checkpoint()
-            val count = stream.read(buffer)
-            checkpoint()
-            if (count < 0) break
-            schema(result.size() + count <= MAX_BODY_BYTES, "Gojek response exceeds the import size limit")
-            result.write(buffer, 0, count)
-        }
-        result.toByteArray()
-    }
-
-    /** A trickling source cannot extend the response budget indefinitely between idle timeouts. */
-    fun remainingTimeoutMillis(deadlineNanos: Long, maxMillis: Int, nowNanos: Long = System.nanoTime()): Int {
-        val remaining = deadlineNanos - nowNanos
-        schema(remaining > 0, "GoPay history request exceeded the time limit; valid payments are retained")
-        return TimeUnit.NANOSECONDS.toMillis(remaining).coerceAtLeast(1).coerceAtMost(maxMillis.toLong()).toInt()
     }
 
     fun paymentPage(root: JSONObject, checkpoint: () -> Unit = {}): PaymentPage {
@@ -270,8 +246,6 @@ object GojekProviderParser {
         return false
     }
 
-    fun orderCards(root: JSONObject): List<NativeOrder> = orderPage(root).orders
-
     /** Non-order display widgets are expected; invalid order actions cannot discard valid neighbors. */
     fun orderPage(root: JSONObject, checkpoint: () -> Unit = {}): OrderPage {
         checkpoint()
@@ -328,12 +302,14 @@ object GojekProviderParser {
     /** Details may enrich an existing payment only after its financial fields agree exactly. */
     fun enrich(transaction: UnifiedTransaction, detail: JSONObject, orders: List<NativeOrder>): UnifiedTransaction {
         val checked = payment(JSONObject(detail.toString()).put("description", transaction.description))
+        val payload = JSONObject(transaction.rawPayload)
+        // The screen walk only reads hours and minutes, so its rows cannot match the detail's seconds.
+        val checkedAt = checked?.occurredAt?.let { if (payload.optText("timePrecision") == "minute") it.truncatedTo(ChronoUnit.MINUTES) else it }
         schema(checked != null && checked.providerTransactionId == transaction.providerTransactionId && checked.direction == transaction.direction &&
-            checked.money == transaction.money && checked.occurredAt == transaction.occurredAt, "GoPay detail does not match its settled payment")
+            checked.money == transaction.money && checkedAt == transaction.occurredAt, "GoPay detail does not match its settled payment")
         val values = detail.optJSONArray("detail_view_items") ?: return transaction
         val bookingNumbers = (0 until values.length()).mapNotNull { values.optJSONObject(it)?.opt("value") as? String }.toSet()
         val matches = orders.distinctBy { it.number }.filter { it.number in bookingNumbers }
-        val payload = JSONObject(transaction.rawPayload)
         if (matches.size == 1) {
             val order = matches.single()
             payload.put("bookingNumber", order.number).put("orderStatusCode", order.statusCode).put("nativeServiceTypeCode", order.serviceTypeCode)
@@ -414,19 +390,6 @@ object GojekProviderParser {
         if (normalized.equals("GoPay", true) || normalized.equals("GOPAY", true)) return true
         if (normalized.equals("COMPLETED", true) || normalized.equals("SUCCESS", true)) return true
         return false
-    }
-
-    fun preferences(bytes: ByteArray): Map<String, String> {
-        schema(bytes.size <= MAX_BODY_BYTES, "Gojek preferences exceed the import size limit")
-        val text = bytes.toString(Charsets.UTF_8)
-        schema(!text.contains("<!DOCTYPE", true) && !text.contains("<!ENTITY", true), "Gojek preferences contain unsupported XML declarations")
-        val factory = DocumentBuilderFactory.newInstance().apply { isExpandEntityReferences = false }
-        val document = factory.newDocumentBuilder().parse(bytes.inputStream())
-        val nodes = document.getElementsByTagName("string")
-        return (0 until nodes.length).associate { index ->
-            val node = nodes.item(index)
-            node.attributes.getNamedItem("name").nodeValue to node.textContent
-        }
     }
 
     /** Installed SCP session store (o.zLd/o.zTd); this decodes local storage, never refreshes it. */

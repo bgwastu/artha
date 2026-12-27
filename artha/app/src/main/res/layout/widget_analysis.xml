@@ -32,7 +32,8 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="8dp"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:gravity="end"
+            android:maxLines="2"
             android:text="Loading"
             android:textColor="@color/widget_text_secondary"
             android:textSize="11sp" />

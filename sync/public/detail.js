@@ -11,7 +11,6 @@ export function openDetail(key) {
   updateDetail();
 }
 
-export const closeDetail = () => open?.close();
 
 export function updateDetail() {
   if (!open) return;

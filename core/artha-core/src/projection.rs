@@ -1,7 +1,7 @@
 //! The payment list as the app shows it: merged rows with the user's edits applied. Port of
 //! `SpendingProjector.project`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 
@@ -52,13 +52,11 @@ fn interest_category(tx: &Transaction) -> Option<String> {
 
 /// [merged] rows with [s]'s notes, categories and types.
 pub fn edit(merged: &[Transaction], s: &Snapshot) -> Vec<Transaction> {
-    let by_key: HashMap<String, Vec<String>> =
-        merged.iter().map(|tx| (tx.key(), aliases(tx))).collect();
     merged
         .iter()
         .map(|tx| {
             let key = tx.key();
-            let keys = by_key.get(&key).map(Vec::as_slice).unwrap_or_default();
+            let keys = aliases(tx);
             let note_key = if s.updated_at.contains_key(&format!("note:{key}")) {
                 Some(key.as_str())
             } else {
@@ -75,8 +73,8 @@ pub fn edit(merged: &[Transaction], s: &Snapshot) -> Vec<Transaction> {
                     .map(String::as_str)
                     .find(|k| s.category(k).is_some())
             });
-            let type_override = std::iter::once(key.as_str())
-                .chain(keys.iter().map(String::as_str))
+            let type_override = keys
+                .iter()
                 .find_map(|k| s.type_overrides.get(k))
                 .and_then(|name| TransactionType::from_name(name));
             Transaction {
@@ -100,9 +98,11 @@ pub fn edit(merged: &[Transaction], s: &Snapshot) -> Vec<Transaction> {
 }
 
 /// Source rows per provider, revisions excluded.
-pub fn provider_counts(raw: &[Transaction]) -> BTreeMap<Provider, usize> {
+pub fn provider_counts<'a>(
+    raw: impl IntoIterator<Item = &'a Transaction>,
+) -> BTreeMap<Provider, usize> {
     let mut counts = BTreeMap::new();
-    for tx in raw.iter().filter(|t| !observations::is_observation(t)) {
+    for tx in raw.into_iter().filter(|t| !observations::is_observation(t)) {
         *counts.entry(tx.provider).or_insert(0) += 1;
     }
     counts

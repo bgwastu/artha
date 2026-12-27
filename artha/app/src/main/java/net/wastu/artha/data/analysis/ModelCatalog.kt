@@ -16,15 +16,13 @@ import org.json.JSONObject
 data class ModelInfo(
     val inputPerM: Double?,
     val outputPerM: Double?,
-    val context: Long?,
-    val structuredOutput: Boolean,
     val deprecated: Boolean,
 ) {
     val free get() = inputPerM == 0.0 && outputPerM == 0.0
 }
 
 /**
- * Optional extra from the community catalog at models.dev: prices, context size and deprecation for the models a provider lists.
+ * Optional extra from the community catalog at models.dev: prices and deprecation for the models a provider lists.
  * It never decides what the provider offers, so when it is unreachable or changes shape the model picker just has less to show.
  * Only the few providers the app offers are kept from the 6 MB file, cached on disk and refreshed daily with its ETag.
  */
@@ -134,10 +132,8 @@ object ModelCatalog {
                     put(
                         modelId,
                         ModelInfo(
-                            inputPerM = cost?.takeIf { it.has("input") }?.optDouble("input"),
-                            outputPerM = cost?.takeIf { it.has("output") }?.optDouble("output"),
-                            context = model.optJSONObject("limit")?.takeIf { it.has("context") }?.optLong("context"),
-                            structuredOutput = model.optBoolean("structured_output", false),
+                            inputPerM = cost?.price("input"),
+                            outputPerM = cost?.price("output"),
                             deprecated = model.optString("status") == "deprecated",
                         ),
                     )
@@ -145,13 +141,15 @@ object ModelCatalog {
             }
         }
 
+    /** Null for a missing or unusable price; optDouble alone returns NaN, which JSON cannot store. */
+    private fun JSONObject.price(name: String): Double? = optDouble(name).takeIf { it.isFinite() }
+
     internal fun encode(saved: Saved): String {
         val models = JSONObject()
         saved.models.forEach { (provider, byId) ->
             val out = JSONObject()
             byId.forEach { (id, m) ->
-                out.put(id, JSONArray().put(m.inputPerM ?: JSONObject.NULL).put(m.outputPerM ?: JSONObject.NULL)
-                    .put(m.context ?: JSONObject.NULL).put(m.structuredOutput).put(m.deprecated))
+                out.put(id, JSONArray().put(m.inputPerM ?: JSONObject.NULL).put(m.outputPerM ?: JSONObject.NULL).put(m.deprecated))
             }
             models.put(provider, out)
         }
@@ -171,9 +169,8 @@ object ModelCatalog {
                     ModelInfo(
                         inputPerM = a.takeUnless { it.isNull(0) }?.getDouble(0),
                         outputPerM = a.takeUnless { it.isNull(1) }?.getDouble(1),
-                        context = a.takeUnless { it.isNull(2) }?.getLong(2),
-                        structuredOutput = a.getBoolean(3),
-                        deprecated = a.getBoolean(4),
+                        // Older caches had more columns here; they fail to decode and are fetched again.
+                        deprecated = a.getBoolean(2),
                     )
                 }
             },

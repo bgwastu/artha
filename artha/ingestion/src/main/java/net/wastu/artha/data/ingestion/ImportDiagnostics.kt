@@ -4,8 +4,6 @@ import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.nio.charset.Charset
-import kotlinx.coroutines.CancellationException
 import net.wastu.artha.core.model.UnifiedTransaction
 import net.wastu.artha.data.providers.AccountStatus
 
@@ -24,13 +22,6 @@ class ImportRows {
             providerFailure = error
         }
         issue(error.message ?: "Provider request unavailable")
-    }
-    inline fun readRow(block: () -> UnifiedTransaction?) {
-        try {
-            val row = block()
-            if (row == null) issue("Row missing required payment fields") else transactions += row
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { issue("Unrecognized transaction row") }
     }
     fun finish(): List<UnifiedTransaction> {
         if (transactions.isEmpty()) providerFailure?.let { throw it }
@@ -63,7 +54,7 @@ fun requireGojekSuccess(code: Int, connection: HttpURLConnection? = null) {
     if (code in 200..299) return
     val auth = gojekWwwAuthenticate(connection)
     val errorBody = connection?.errorStream?.let { stream ->
-        runCatching { GojekProviderParser.readBounded(stream).toString(Charset.forName("UTF-8")) }.getOrDefault("")
+        runCatching { stream.readBounded(GojekProviderParser.TOO_LARGE).toString(Charsets.UTF_8) }.getOrDefault("")
     }.orEmpty()
     requireGojekHttpFailure(code, auth, errorBody)?.let { throw it }
 }
@@ -99,9 +90,6 @@ fun requireGojekHttpFailure(code: Int, wwwAuthenticate: String, errorBody: Strin
     if (code == 401 || invalidToken) {
         return ProviderReadException(AccountStatus.NEEDS_LOGIN, GOJEK_NEEDS_LOGIN_MESSAGE)
     }
-    if (code == 403 && (invalidToken || body.contains("invalid-token") || body.contains("invalid_token"))) {
-        return ProviderReadException(AccountStatus.NEEDS_LOGIN, GOJEK_NEEDS_LOGIN_MESSAGE)
-    }
     if (code == 403) requireHttpSuccess(code, "Gojek")
     return ProviderReadException(AccountStatus.ERROR, "Gojek history request failed (HTTP $code); valid cached payments are retained")
 }
@@ -130,15 +118,14 @@ fun isTransientNetworkError(error: Throwable): Boolean {
 fun transientNetworkSummary(error: Throwable): String =
     error.message?.lineSequence()?.first()?.trim().orEmpty().ifBlank { "network unavailable" }
 
-/** Foody often returns HTTP 403 on the paginated /orders list while search-history still works. */
-fun isShopeeFoodAccessChallenge(error: Throwable): Boolean = isShopeeAccessChallenge(error)
+const val SHOPEE_ACCESS_CHALLENGE = "Shopee access challenge (HTTP 403)"
 
-fun isShopeeAccessChallenge(error: Throwable): Boolean {
-    val message = error.message.orEmpty()
-    return error is ProviderReadException &&
-        message.contains("HTTP 403", ignoreCase = true) &&
-        message.contains("Shopee access", ignoreCase = true)
-}
+/**
+ * Shopee's anti-bot check, which Foody often raises on the order list while search history still works.
+ * A plain "Shopee access blocked" 403 is not one and stays visible.
+ */
+fun isShopeeAccessChallenge(error: Throwable): Boolean =
+    error is ProviderReadException && error.message.orEmpty().contains(SHOPEE_ACCESS_CHALLENGE)
 
 fun isRecoverableShopeeAccessChallengePartial(message: String): Boolean =
-    message.contains("1 issues") && message.contains("Shopee access challenge (HTTP 403)")
+    message.startsWith("Incomplete import: 1 issues.") && message.contains(SHOPEE_ACCESS_CHALLENGE)

@@ -52,11 +52,11 @@ import kotlinx.coroutines.withContext
 import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMoney
 import net.wastu.artha.data.analysis.CategoryProgress
 import net.wastu.artha.ui.ArthaViewModel
 import net.wastu.artha.ui.LedgerState
 import net.wastu.artha.ui.components.collectOrDefault
-import net.wastu.artha.ui.formatMoney
 import net.wastu.artha.ui.transactionHumanLine
 
 private data class SearchEntry(val transaction: UnifiedTransaction, val fields: List<String>)
@@ -81,14 +81,10 @@ fun SearchTransactionsScreen(
     val categoryProgress by viewModel?.categoryProgress.collectOrDefault(CategoryProgress())
     val allTransactions by viewModel?.allTransactions?.collectAsStateWithLifecycle()
         ?: remember(ledgerState) { mutableStateOf((ledgerState as? LedgerState.Ready)?.transactions.orEmpty()) }
-    val effectiveFilters = remember(filters) { filters.copy(direction = null) }
-    val transactions = remember(allTransactions, effectiveFilters, dateRange) { transactionSearchScope(allTransactions, effectiveFilters, dateRange) }
+    val transactions = remember(allTransactions, filters, dateRange) { transactionSearchScope(allTransactions, filters, dateRange) }
     fun clearFilters() { filters = TransactionFilters(); firstDay = null; lastDay = null }
-    val activeFilters = buildList {
-        effectiveFilters.type?.let { add(ActiveTransactionFilter(it.label) { filters = filters.copy(type = null) }) }
-        effectiveFilters.provider?.let { add(ActiveTransactionFilter(it.displayName) { filters = filters.copy(provider = null) }) }
-        dateRange?.let { add(ActiveTransactionFilter(periodLabel(it, LocalDate.now(AccountingTime.clock))) { firstDay = null; lastDay = null }) }
-    }
+    val today = LocalDate.now(AccountingTime.clock)
+    val activeFilters = filterChips(filters, dateRange, today, { filters = it }) { firstDay = null; lastDay = null }
     val results by rememberSearchResults(transactions, keyword)
     val keyboard = LocalSoftwareKeyboardController.current
     val closeSearch = { keyboard?.hide(); onBack() }
@@ -114,7 +110,7 @@ fun SearchTransactionsScreen(
                     transactions = current.transactions,
                     onTransaction = onTransaction,
                     highlightQuery = keyword,
-                    resetKey = listOf(keyword, effectiveFilters, dateRange),
+                    resetKey = listOf(keyword, filters, dateRange),
                     activeFilters = activeFilters,
                     onClearFilters = ::clearFilters,
                     resultCount = current.transactions.size,
@@ -128,10 +124,10 @@ fun SearchTransactionsScreen(
     }
     if (showFilter) TransactionFilterSheet(
         transactions = allTransactions,
-        filters = effectiveFilters, range = dateRange, category = null, providers = Provider.entries,
+        filters = filters, range = dateRange, category = null, providers = Provider.entries,
         onDismiss = { showFilter = false },
         onApply = { updated, dates, _ ->
-            filters = updated.copy(direction = null)
+            filters = updated
             firstDay = dates?.first
             lastDay = dates?.second
             showFilter = false
@@ -186,10 +182,8 @@ private fun searchPeriodSummary(
     activeFilters: List<ActiveTransactionFilter>,
 ): PeriodSummary? {
     if (activeFilters.isEmpty() && keyword.isEmpty()) return null
-    val summary = periodSummary(results, dateRange, LocalDate.now(AccountingTime.clock), null)
-    if (summary.label.isNotBlank()) return summary
     val parts = listOfNotNull(keyword.takeIf(String::isNotEmpty)?.let { "\"$it\"" }) + activeFilters.map(ActiveTransactionFilter::label)
-    return summary.copy(label = parts.joinToString(", "))
+    return periodSummary(results, dateRange, LocalDate.now(AccountingTime.clock), parts.joinToString(", "))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -66,6 +66,7 @@ class JagoProviderContractTest {
         assertEquals(1, partial.transactions.size)
         assertTrue(partial.message.orEmpty().contains("1 malformed bank rows"))
         assertTrue(partial.message.orEmpty().contains("IllegalArgumentException"))
+        assertEquals(Direction.DEBIT, partial.transactions.single().direction)
     }
 
     @Test fun malformedFirstObservationCannotShadowTheValidDuplicate() {
@@ -75,12 +76,6 @@ class JagoProviderContractTest {
         assertEquals("jago:fictional-bank-01:$SOURCE_DATE", partial.transactions.single().providerTransactionId)
         assertEquals(2_500_000L, partial.transactions.single().money.amountMinor)
         assertTrue(partial.message.orEmpty().contains("1 malformed bank rows"))
-    }
-
-    @Test fun malformedDuplicateStillReportsFailureAfterAValidObservation() {
-        val partial = partial { parse(fields(), fields().apply { put("f10", "UNKNOWN") }) }
-        assertEquals(1, partial.transactions.size)
-        assertEquals(Direction.DEBIT, partial.transactions.single().direction)
     }
 
     @Test fun zeroValueObservationDoesNotReserveAnIdentity() {
@@ -298,6 +293,12 @@ class JagoProviderContractTest {
         } catch (_: CancellationException) {
             assertEquals(7, checkpoints)
         }
+    }
+
+    @Test fun nullLocalizedDescriptionIsNotShownAsTheWordNull() {
+        val row = fields().apply { put("f14", "{\"en\":null,\"id\":null}") }
+        val payload = JSONObject(parse(row).single().rawPayload)
+        assertEquals("", payload.optString("localized"))
     }
 
     private fun fields(id: String = "fictional-bank-01"): MutableMap<String, Any?> = mutableMapOf(

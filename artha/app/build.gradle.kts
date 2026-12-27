@@ -20,12 +20,15 @@ android {
             ?: providers.gradleProperty("arthaStorePassword").orNull
         val alias = providers.environmentVariable("ARTHA_ANDROID_KEY_ALIAS").orNull
             ?: providers.gradleProperty("arthaKeyAlias").orNull
+        val aliasPass = providers.environmentVariable("ARTHA_ANDROID_KEY_PASSWORD").orNull
+            ?: providers.gradleProperty("arthaKeyPassword").orNull
+            ?: pass
         if (keystoreFile.exists() && pass != null && alias != null) {
             create("release") {
                 storeFile = keystoreFile
                 storePassword = pass
                 keyAlias = alias
-                keyPassword = pass
+                keyPassword = aliasPass
             }
         }
     }
@@ -107,15 +110,12 @@ dependencies {
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
-    implementation(libs.compose.ui.tooling.preview)
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons)
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
     implementation(libs.coroutines.android)
-    implementation(libs.libsu.core)
-    implementation(libs.brotli.dec)
     implementation(libs.koalaplot.core)
     implementation(libs.camera.camera2)
     implementation(libs.camera.lifecycle)
@@ -128,12 +128,4 @@ dependencies {
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.core)
     androidTestImplementation(libs.androidx.test.runner)
-    androidTestImplementation(libs.espresso.core)
-    androidTestImplementation(libs.coroutines.test)
-    androidTestImplementation(libs.coroutines.android)
-    androidTestImplementation(platform(libs.compose.bom))
-    androidTestImplementation(libs.compose.ui.test.junit4)
-    debugImplementation(libs.compose.ui.tooling)
-    debugImplementation(libs.compose.ui.test.manifest)
-    debugImplementation(libs.coroutines.test)
 }

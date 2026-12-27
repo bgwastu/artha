@@ -98,8 +98,12 @@ internal fun NoteEditorPane(
         onDismiss = onClose,
         onSave = {
             if (isBusy) return@TransactionNoteEditor
+            if (viewModel == null) {
+                state.saveError = "Couldn’t save note. Try again."
+                return@TransactionNoteEditor
+            }
             state.saving = true
-            viewModel?.setUserNote(record, state.noteDraft) { result ->
+            viewModel.setUserNote(record, state.noteDraft) { result ->
                 state.saving = false
                 if (result.isSuccess) {
                     state.savedFeedback = "Note saved"

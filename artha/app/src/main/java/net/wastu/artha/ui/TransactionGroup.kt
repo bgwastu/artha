@@ -6,6 +6,7 @@ import net.wastu.artha.core.model.Money
 import net.wastu.artha.core.model.Pocket
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMoney
 import org.json.JSONObject
 
 /** What the tiny bottom-right icon overlay on a grouped row shows. */

@@ -1,7 +1,7 @@
 // The Transactions screen: type chips, search, filters and the days of payments.
 import { state, pull } from "./store.js";
 import { matches, totals, jakartaToday, presets, periodLabel, monthRange, snippet } from "./filter.js";
-import { el, icon, iconButton, button, providerIcon, tags, marked, rupiah, net, sheet } from "./dom.js";
+import { el, icon, iconButton, button, providerIcon, tags, marked, rupiah, net, sheet, loading } from "./dom.js";
 import { openDetail } from "./detail.js";
 
 const TYPES = [[null, "All"], ["EXPENSE", "Expenses"], ["INCOME", "Income"], ["TRANSFER", "Transfers"]];
@@ -52,7 +52,7 @@ function scope() {
 }
 
 export function update() {
-  if (!state.loaded) return results.replaceChildren(waiting());
+  if (!state.loaded) return results.replaceChildren(loading("transactions", state.error, pull, "Decrypting your payments in this browser"));
   const filters = scope();
   const list = state.records.filter((record) => matches(record, filters));
   const chips = activeFilters();
@@ -64,13 +64,6 @@ export function update() {
       ...(list.length ? days(list, filters.search) : [empty(chips.length > 0 || view.type || filters.search)]),
     ].filter(Boolean),
   );
-}
-
-function waiting() {
-  if (state.error) {
-    return el("div", { class: "feedback" }, el("h2", {}, "Couldn't load transactions"), button("tonal", null, pull, "Retry"));
-  }
-  return el("div", { class: "feedback", role: "status" }, icon("sync", "big spinning"), el("h2", {}, "Loading transactions"), el("p", {}, "Decrypting your payments in this browser"));
 }
 
 function typeChips() {
@@ -156,6 +149,9 @@ function activeFilters() {
   const chips = [];
   const drop = (change) => () => {
     change();
+    // A category opened from Analysis with nothing left of it is the plain list again.
+    const { drill } = view;
+    if (drill && !["categories", "from", "to", "method", "provider"].some((key) => drill[key])) view.drill = null;
     render(root);
   };
   if (view.drill && !view.search) {

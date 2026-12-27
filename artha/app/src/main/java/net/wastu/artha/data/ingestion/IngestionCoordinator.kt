@@ -71,11 +71,6 @@ class IngestionCoordinator(
         try { return importAndRecord(provider, interactive) } finally { markActive(provider, false) }
     }
 
-    suspend fun ingest(provider: Provider): AppendResult {
-        check(rootAccess.verify()) { "The Root Gate must be granted before ingestion." }
-        return readAndAppend(provider).result
-    }
-
     private data class ImportResult(val result: AppendResult, val warning: String?, val window: ProviderImportWindow)
 
     private suspend fun readAndAppend(provider: Provider, interactive: Boolean = false): ImportResult {

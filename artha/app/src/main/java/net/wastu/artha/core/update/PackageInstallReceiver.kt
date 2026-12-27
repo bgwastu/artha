@@ -32,19 +32,21 @@ class PackageInstallReceiver : BroadcastReceiver() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_INTENT)
                 }
-                if (confirmIntent != null) {
-                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    if (app.isAppInForeground) {
-                        try {
-                            context.startActivity(confirmIntent)
-                        } catch (e: Exception) {
-                            showConfirmationNotification(context, confirmIntent)
-                        }
-                    } else {
+                if (confirmIntent == null) {
+                    app.updater.onInstallResult(UpdateState.Failed("Android didn't ask to confirm the install. Try again"))
+                    return
+                }
+                confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (app.isAppInForeground) {
+                    try {
+                        context.startActivity(confirmIntent)
+                    } catch (e: Exception) {
                         showConfirmationNotification(context, confirmIntent)
                     }
+                } else {
+                    showConfirmationNotification(context, confirmIntent)
                 }
-                app.updater.onInstallResult(UpdateState.WaitingForConfirmation(app.updater.installedVersionName))
+                app.updater.onInstallResult(UpdateState.WaitingForConfirmation)
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 app.updater.onInstallResult(UpdateState.UpToDate(System.currentTimeMillis()))

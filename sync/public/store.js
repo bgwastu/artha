@@ -16,6 +16,8 @@ export const listen = (to) => (listeners = to);
 export function start(next) {
   client?.free();
   client = next;
+  // Work for the old client only drops itself now; the new one does not wait for it.
+  queue = Promise.resolve();
   shown = "";
   Object.assign(state, { records: [], categories: { expense: [], income: [], icons: {} }, knowledge: "", loaded: false, error: "" });
 }
@@ -29,13 +31,20 @@ export const review = (name) => JSON.parse(client.review(name));
 /** One month by merchant, for "EXPENSE" or "INCOME". */
 export const merchants = (name, kind) => JSON.parse(client.merchants(name, kind));
 
+/** The client whose pull is queued or running: one is enough, however often it is asked for. */
+let pulling = null;
+
 export async function pull() {
-  if (state.busy) return;
+  const current = client;
+  if (!current || pulling === current) return;
+  pulling = current;
   try {
     await exclusively(pullAll);
   } catch (error) {
     state.error = error.message;
     listeners.status();
+  } finally {
+    if (pulling === current) pulling = null;
   }
 }
 
@@ -48,7 +57,12 @@ export const resetCategories = () => saveAll((current) => JSON.parse(current.res
 /** Saves changes in turn. `plan` lists them as `[field, key, value]`, after whatever was queued before. */
 export function saveAll(plan) {
   return exclusively(async (current) => {
-    for (const [field, key, value] of plan(current)) await send(current, field, key, value);
+    try {
+      for (const [field, key, value] of plan(current)) await send(current, field, key, value);
+    } catch (error) {
+      publish(current); // what was saved before the failure still shows
+      throw error;
+    }
   });
 }
 
@@ -103,6 +117,7 @@ async function exchange(current, body) {
     status = response.status;
     text = await response.text();
   } catch {
+    if (current !== client) throw new Stale();
     throw new Error(unreachableMessage());
   }
   if (current !== client) throw new Stale();

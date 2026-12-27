@@ -22,14 +22,11 @@ data class CategorySuggestion(
     val percent: Int = 95,
     /** The model judged that this merchant always means this category (not a marketplace, wallet or mixed store). */
     val merchantConsistent: Boolean = false,
-) {
-    val confidence: CategoryConfidence get() = CategoryConfidence.of(percent)
-}
+)
 data class CategoryCandidate(val transaction: UnifiedTransaction, val fingerprint: String)
 
 /** Only picks the model is more than this sure about are trusted; the rest go to the user's review queue. */
 const val TRUSTED_ABOVE_PERCENT = 90
-const val HIGH_CONFIDENCE_PERCENT = 95
 
 object AiCategorization {
     // Reasoning models need ~3 s per payment; small batches finish well inside the read timeout.
@@ -63,11 +60,8 @@ object AiCategorization {
     internal fun isEligible(tx: UnifiedTransaction, snapshot: AnalysisSnapshot): Boolean =
         (tx.isExpense || tx.isIncome) && !tx.classificationIsManual && tx.key !in snapshot.manualCategories
 
-    private val needingLabel = setOf(CategoryStatus.NEW, CategoryStatus.STALE, CategoryStatus.FAILED)
-
     /** No settled AI or merchant label: new, stale or failed. Review picks wait for the user. */
-    internal fun needsLabel(candidate: CategoryCandidate, snapshot: AnalysisSnapshot): Boolean =
-        categoryStatus(candidate.transaction, snapshot) { candidate.fingerprint } in needingLabel
+    private val needingLabel = setOf(CategoryStatus.NEW, CategoryStatus.STALE, CategoryStatus.FAILED)
 
     /** Never categorized: spending with no saved category, reason or manual pick. Automatic runs only touch these. */
     fun isNew(tx: UnifiedTransaction, snapshot: AnalysisSnapshot): Boolean =
@@ -77,22 +71,11 @@ object AiCategorization {
     fun isPending(tx: UnifiedTransaction, snapshot: AnalysisSnapshot): Boolean =
         categoryStatus(tx, snapshot) in setOf(CategoryStatus.NEW, CategoryStatus.STALE)
 
-    /** Eligible payment count plus those still needing an AI label, newest first. Hashes every eligible row once. */
-    fun pending(rows: List<UnifiedTransaction>, snapshot: AnalysisSnapshot): Pair<Int, List<CategoryCandidate>> {
-        val eligible = rows.filter { isEligible(it, snapshot) }.sortedByDescending { it.occurredAt }.distinctBy { it.key }
-        val byMerchant = MerchantMemory.index(rows)
-        val candidates = eligible.map { CategoryCandidate(it, fingerprint(it, snapshot)) }
-            .filter { candidate ->
-                needsLabel(candidate, snapshot) &&
-                    MerchantMemory.remembered(candidate.transaction, rows, snapshot, byMerchant) == null
-            }
-        return eligible.size to candidates
-    }
-
+    /** Labels copied from earlier payments at the same merchant, for payments that still need one. */
     fun fromMemory(rows: List<UnifiedTransaction>, snapshot: AnalysisSnapshot): Map<String, CategorySuggestion> {
         val byMerchant = MerchantMemory.index(rows)
         return rows.filter { isEligible(it, snapshot) }.sortedByDescending { it.occurredAt }.distinctBy { it.key }
-            .filter { needsLabel(CategoryCandidate(it, fingerprint(it, snapshot)), snapshot) }
+            .filter { categoryStatus(it, snapshot) in needingLabel }
             .mapNotNull { tx -> MerchantMemory.remembered(tx, rows, snapshot, byMerchant)?.let { tx.key to it } }
             .toMap()
     }
@@ -108,31 +91,18 @@ object AiCategorization {
         return when (scope) {
             is RecategorizeScope.Payment -> {
                 val tx = rows.firstOrNull { it.key == scope.key }
-                if (tx == null || !tx.isExpense) emptySet()
+                if (tx == null || !(tx.isExpense || tx.isIncome)) emptySet()
                 else if ((tx.classificationIsManual || tx.key in snapshot.manualCategories) && !scope.replaceManual) emptySet()
                 else setOf(scope.key)
             }
             is RecategorizeScope.CategoryInMonth -> keys {
-                month(it) == scope.month && (snapshot.categories[it.key] ?: it.category) == scope.category
+                month(it) == scope.month && it.type == scope.type &&
+                    (snapshot.categories[it.key] ?: it.category ?: UNCATEGORIZED_LABEL) in scope.categories
             }
             is RecategorizeScope.Month -> keys { month(it) == scope.month }
-            RecategorizeScope.Uncategorized -> keys {
-                (snapshot.categories[it.key] ?: it.category).isNullOrBlank()
-            }
-            RecategorizeScope.NeedsReview -> keys { attentionSource(it, snapshot) != null }
-            RecategorizeScope.All -> keys { true }
             is RecategorizeScope.MonthPending -> keys { month(it) == scope.month && isPending(it, snapshot) }
-            RecategorizeScope.AllPending -> keys { isPending(it, snapshot) }
-            is RecategorizeScope.New -> keys { month(it) == scope.month && isNew(it, snapshot) }
         }
     }
-
-    /** (labeled, total) eligible payments. */
-    fun progress(rows: List<UnifiedTransaction>, snapshot: AnalysisSnapshot): Pair<Int, Int> =
-        pending(rows, snapshot).let { (total, pending) -> total - pending.size to total }
-
-    fun nextBatch(rows: List<UnifiedTransaction>, snapshot: AnalysisSnapshot): List<CategoryCandidate> =
-        batchOf(pending(rows, snapshot).second, snapshot)
 
     fun batchOf(pending: List<CategoryCandidate>, snapshot: AnalysisSnapshot): List<CategoryCandidate> {
         val batch = mutableListOf<CategoryCandidate>()
@@ -147,7 +117,6 @@ object AiCategorization {
         }
         return batch
     }
-
 
     fun parse(raw: String, candidates: List<CategoryCandidate>, allowedCategories: List<String>): Map<String, CategorySuggestion> = try {
         parseResponse(raw, candidates, allowedCategories)
@@ -207,16 +176,17 @@ object AiCategorization {
         }
     }
 
-    /** Accepts a percentage (0-100, or a 0-1 fraction) or the legacy high/medium/low words; returns a percent. */
+    /** Accepts a percentage (0-100, or a decimal 0-1 fraction) or the legacy high/medium/low words; returns a percent. */
     internal fun parseConfidence(raw: Any?): Int {
         val percent = when (raw) {
             is Number -> raw.toDouble()
             is String -> raw.trim().removeSuffix("%").trim().toDoubleOrNull()
             else -> null
-        }
+        }?.takeIf { it.isFinite() }
         if (percent != null) {
-            val scaled = if (percent > 0.0 && percent <= 1.0 && raw !is String) percent * 100 else percent
-            return scaled.roundToInt().coerceIn(0, 100)
+            // A whole number is already on the 0-100 scale the prompt asks for: 1 means 1%, not 100%.
+            val fraction = raw is Number && raw !is Int && raw !is Long && percent > 0.0 && percent <= 1.0
+            return (if (fraction) percent * 100 else percent).roundToInt().coerceIn(0, 100)
         }
         return when ((raw as? String)?.lowercase(Locale.ROOT)) {
             "high" -> 95
@@ -225,13 +195,18 @@ object AiCategorization {
         }
     }
 
-    internal fun userExamples(snapshot: AnalysisSnapshot, rows: List<UnifiedTransaction>): JSONArray {
-        val manualSpending = rows.filter { tx ->
-            tx.isExpense &&
+    internal fun userExamples(
+        snapshot: AnalysisSnapshot,
+        rows: List<UnifiedTransaction>,
+        type: TransactionType = TransactionType.EXPENSE,
+    ): JSONArray {
+        // Expense and income labels differ, so examples only come from the type being asked about.
+        val manual = rows.filter { tx ->
+            (tx.isExpense || tx.isIncome) && tx.type == type &&
                 (tx.classificationIsManual || tx.key in snapshot.manualCategories) &&
                 (snapshot.categories[tx.key] ?: tx.category)?.isNotBlank() == true
         }
-        val sorted = manualSpending.sortedByDescending { tx ->
+        val sorted = manual.sortedByDescending { tx ->
             snapshot.updatedAt["cat:${tx.key}"] ?: tx.occurredAt.toEpochMilli()
         }
         val deduped = mutableListOf<JSONObject>()
@@ -286,7 +261,7 @@ object AiCategorization {
         // Static parts first: the provider can cache everything before "transactions".
         .put("allowedCategories", JSONArray(categories(snapshot, type)))
         .put("personalContext", snapshot.knowledge)
-        .put("userExamples", userExamples(snapshot, rows))
+        .put("userExamples", userExamples(snapshot, rows, type))
         .put("transactions", JSONArray(candidates.mapIndexed { index, candidate ->
             JSONObject().put("id", "p$index").put("transaction", CategoryContext.request(candidate.transaction, snapshot))
         }))
@@ -353,13 +328,15 @@ object AiCategorization {
             ).getString("content")
         } catch (e: AiHttpException) {
             if (e.status == 400 && responseFormat != null) {
-                unsupportedSchemaConfigs.add(config)
-                AiClient.chat(
+                val content = AiClient.chat(
                     config = config,
                     messages = messages,
                     responseFormat = null,
                     readTimeoutMs = 150_000,
                 ).getString("content")
+                // Only a retry that works proves the schema was the problem, not the payload.
+                unsupportedSchemaConfigs.add(config)
+                content
             } else {
                 throw e
             }

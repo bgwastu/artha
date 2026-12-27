@@ -64,6 +64,7 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.floor
+import net.wastu.artha.core.log.ArthaLog
 
 /** Dark modules on white in both themes, with a quiet zone, so any camera reads it. */
 @Composable
@@ -97,6 +98,7 @@ internal fun QrScanner(hint: String, onCode: (String) -> Unit, onDismiss: () -> 
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
     var asked by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         allowed = it
         asked = true
@@ -105,8 +107,11 @@ internal fun QrScanner(hint: String, onCode: (String) -> Unit, onDismiss: () -> 
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            if (allowed) {
-                CameraPreview(onCode)
+            if (failed) {
+                Text("Couldn’t open the camera", color = Color.White, textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.Center).padding(32.dp))
+            } else if (allowed) {
+                CameraPreview(onCode) { failed = true }
             } else if (asked) {
                 Column(
                     Modifier.align(Alignment.Center).padding(32.dp),
@@ -135,11 +140,13 @@ internal fun QrScanner(hint: String, onCode: (String) -> Unit, onDismiss: () -> 
 }
 
 @Composable
-private fun CameraPreview(onCode: (String) -> Unit) {
+private fun CameraPreview(onCode: (String) -> Unit, onFailure: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val report by rememberUpdatedState(onCode)
     val found = remember { AtomicBoolean(false) }
+    // Set on close, so a late camera start or decode does nothing. Read and written on the main thread.
+    val closed = remember { AtomicBoolean(false) }
     val worker = remember { Executors.newSingleThreadExecutor() }
     val provider = remember { ProcessCameraProvider.getInstance(context) }
     AndroidView(
@@ -148,16 +155,20 @@ private fun CameraPreview(onCode: (String) -> Unit) {
             // A TextureView, which draws reliably inside a dialog window.
             PreviewView(viewContext).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }.also { view ->
                 provider.addListener({
+                    if (closed.get()) return@addListener
                     val preview = Preview.Builder().build().also { it.surfaceProvider = view.surfaceProvider }
                     val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
                     val reader = QRCodeReader()
                     analysis.setAnalyzer(worker) { image ->
                         val text = image.use { decode(reader, it) }
-                        if (text != null && found.compareAndSet(false, true)) view.post { report(text) }
+                        if (text != null && found.compareAndSet(false, true)) view.post { if (!closed.get()) report(text) }
                     }
-                    runCatching {
+                    try {
                         provider.get().unbindAll()
                         provider.get().bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                    } catch (failure: Exception) {
+                        ArthaLog.w("ArthaSync", "Camera failed to open", failure)
+                        onFailure()
                     }
                 }, ContextCompat.getMainExecutor(viewContext))
             }
@@ -165,6 +176,7 @@ private fun CameraPreview(onCode: (String) -> Unit) {
     )
     DisposableEffect(Unit) {
         onDispose {
+            closed.set(true)
             // Queued behind the bind above, so closing while the camera is still starting releases it too.
             provider.addListener({
                 runCatching { provider.get().unbindAll() }

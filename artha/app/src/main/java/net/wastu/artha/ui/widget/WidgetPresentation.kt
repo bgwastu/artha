@@ -10,8 +10,8 @@ import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMinorAmount
 import net.wastu.artha.data.analysis.MonthSpendingAnalysis
-import net.wastu.artha.ui.formatMinorAmount
 
 internal const val RECENT_PAYMENT_LIMIT = 40
 
@@ -46,20 +46,18 @@ internal fun widgetDayLabel(day: LocalDate, today: LocalDate = LocalDate.now(Acc
 internal fun showAnalysisDetails(widthDp: Int, heightDp: Int, fontScale: Float): Boolean =
     widthDp >= 130 * fontScale && heightDp >= 90 * fontScale
 
-internal fun widgetFreshness(updatedAt: Long?, now: Long, updating: Boolean = false, failed: Boolean = false): String {
+internal fun widgetFreshness(updatedAt: Long?, updating: Boolean = false, failed: Boolean = false): String {
     if (updatedAt == null) return when {
         failed -> "Saved data unavailable"
         else -> "Loading saved payments"
     }
     val time = Instant.ofEpochMilli(updatedAt).atZone(AccountingTime.zone)
         .format(DateTimeFormatter.ofPattern("d MMM HH:mm", Locale.US))
-    val state = when {
-        failed -> "Update failed"
-        updating -> "Updating"
-        now - updatedAt >= 60 * 60 * 1000L -> "May be out of date"
-        else -> "Updated"
+    return when {
+        failed -> "Update failed\nUpdated $time"
+        updating -> "Updating\nUpdated $time"
+        else -> "Updated $time"
     }
-    return if (state == "Updated") "$state $time" else "$state\nUpdated $time"
 }
 
 /** Aggregates can be zero even though individual recorded payments must be positive. */

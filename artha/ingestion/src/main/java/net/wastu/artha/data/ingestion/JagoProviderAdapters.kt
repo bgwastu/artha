@@ -204,7 +204,7 @@ object JagoCachedHistory {
         val date = OffsetDateTime.parse(rawDate).toInstant()
         // Room stores epoch millis. Reject finer source precision instead of changing bank time.
         require(date == Instant.ofEpochMilli(date.toEpochMilli())) { "Jago source timestamp exceeds ledger precision" }
-        val localized = try { JSONObject(text(14)).let { it.optString("en").ifBlank { it.optString("id") } } }
+        val localized = try { JSONObject(text(14)).let { it.optText("en").ifBlank { it.optText("id") } } }
         catch (_: org.json.JSONException) { "" }
         val deciphered = TransactionDecipherer.decipher(
             code = text(1),
@@ -229,7 +229,6 @@ object JagoCachedHistory {
                 pocketName = pocketName,
                 code = text(1),
                 counterpart = text(2),
-                merchantName = if (deciphered.isQris) deciphered.title else null,
                 notes = text(4),
                 localized = localized,
                 deciphered = deciphered,
@@ -244,7 +243,6 @@ object JagoCachedHistory {
         pocketName: String?,
         code: String,
         counterpart: String,
-        merchantName: String?,
         notes: String,
         localized: String,
         deciphered: TransactionDecipherer.Deciphered,
@@ -286,11 +284,7 @@ object JagoCachedHistory {
         for ((rawKey, value) in fields) {
             val key = rawKey as? String ?: rawKey?.toString() ?: continue
             try {
-                when (val encoded = hiveJsonValue(value) ?: return null) {
-                    is JSONObject -> json.put(key, encoded)
-                    is JSONArray -> json.put(key, encoded)
-                    else -> json.put(key, encoded)
-                }
+                json.put(key, hiveJsonValue(value) ?: return null)
             } catch (_: Exception) {
                 return null
             }
@@ -310,13 +304,7 @@ object JagoCachedHistory {
 
     private fun hiveListJson(list: List<*>): JSONArray? {
         val json = JSONArray()
-        for (item in list) {
-            when (val encoded = hiveJsonValue(item) ?: return null) {
-                is JSONObject -> json.put(encoded)
-                is JSONArray -> json.put(encoded)
-                else -> json.put(encoded)
-            }
-        }
+        for (item in list) json.put(hiveJsonValue(item) ?: return null)
         return json
     }
 }
@@ -389,7 +377,6 @@ class GojekProviderAdapter(private val files: RootFileReader) : ProviderAdapter 
     override val coverageHint = Provider.GOJEK.historyCoverageHint
     override val provider = Provider.GOJEK
     override suspend fun ingest(): List<UnifiedTransaction> = GojekOrderReader(files).transactions()
-    override suspend fun ingestInteractive(): List<UnifiedTransaction> = GojekOrderReader(files).transactions()
 }
 
 class GrabProviderAdapter(

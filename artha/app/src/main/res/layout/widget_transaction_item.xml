@@ -70,24 +70,6 @@
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/widget_item_tag_grouped"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="4dp"
-                android:background="@drawable/bg_widget_tag_secondary"
-                android:gravity="center_vertical"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:paddingStart="4dp"
-                android:paddingTop="2dp"
-                android:paddingEnd="4dp"
-                android:paddingBottom="2dp"
-                android:textColor="@color/widget_tag_secondary_text"
-                android:textSize="12sp"
-                android:importantForAccessibility="no"
-                android:text="Grouped"
-                android:visibility="gone" />
-            <TextView
                 android:id="@+id/widget_item_tag_status_secondary"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

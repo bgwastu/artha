@@ -1,7 +1,5 @@
 package net.wastu.artha.ui.screens
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.TransactionClassifier
 import net.wastu.artha.core.model.UnifiedTransaction

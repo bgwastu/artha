@@ -2,96 +2,50 @@ package net.wastu.artha.ui.widget
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
-import android.appwidget.AppWidgetProvider
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
-import net.wastu.artha.core.log.ArthaLog
 import android.view.View
 import android.widget.RemoteViews
 import android.widget.RemoteViewsService
-import androidx.core.net.toUri
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
-import net.wastu.artha.ArthaApplication
 import net.wastu.artha.MainActivity
 import net.wastu.artha.R
 import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Money
+import net.wastu.artha.core.model.formatMoney
 import net.wastu.artha.data.analysis.BudgetAnalyzer
 import net.wastu.artha.data.analysis.CategorySpending
 import net.wastu.artha.data.analysis.MonthSpendingAnalysis
 import net.wastu.artha.data.analysis.label
-import net.wastu.artha.ui.formatMoney
 
-class AnalysisWidgetProvider : AppWidgetProvider() {
-
-    override fun onReceive(context: Context, intent: Intent) {
-        WidgetRefresh.bind(context)
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_UPDATE_WIDGET) {
-            val appWidgetManager = AppWidgetManager.getInstance(context)
-            val ids = appWidgetManager.getAppWidgetIds(ComponentName(context, AnalysisWidgetProvider::class.java))
-            if (ids.isNotEmpty()) {
-                updateWidgets(context, appWidgetManager, ids)
-                (context.applicationContext as? ArthaApplication)?.syncInBackgroundIfStale()
-            }
-        }
-    }
-
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        WidgetRefresh.bind(context)
-        val targetIds = if (appWidgetIds.isNotEmpty()) appWidgetIds else {
-            appWidgetManager.getAppWidgetIds(ComponentName(context, AnalysisWidgetProvider::class.java))
-        }
-        if (targetIds.isNotEmpty()) {
-            updateWidgets(context, appWidgetManager, targetIds)
-            (context.applicationContext as? ArthaApplication)?.syncInBackgroundIfStale()
-        }
-    }
+class AnalysisWidgetProvider : LedgerWidgetProvider(ACTION_UPDATE_WIDGET) {
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) {
         updateWidgets(context, manager, intArrayOf(id))
     }
 
-    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        WidgetUpdatedAt.remove(context, appWidgetIds)
-    }
-
-    private fun updateWidgets(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+    override fun updateWidgets(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val pendingResult = goAsync()
         val openAnalysis = PendingIntent.getActivity(
             context, 0, openAnalysisIntent(context), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-
-        fun status(failed: Boolean = false) {
-            for (id in appWidgetIds) {
-                val previous = WidgetUpdatedAt.read(context, id)
-                val views = RemoteViews(context.packageName, R.layout.widget_analysis)
-                views.setTextViewText(R.id.widget_status, widgetFreshness(previous, System.currentTimeMillis(), updating = !failed, failed = failed))
-                views.setOnClickPendingIntent(R.id.widget_root, openAnalysis)
-                appWidgetManager.partiallyUpdateAppWidget(id, views)
-            }
-        }
+        fun status(failed: Boolean = false) =
+            showStatus(context, manager, ids, R.layout.widget_analysis, R.id.widget_status, R.id.widget_root, openAnalysis, failed)
         status()
         WidgetRefresh.schedule("analysis", pendingResult, onFailure = { status(failed = true) }) {
             val month = YearMonth.now(AccountingTime.clock)
             val analysis = BudgetAnalyzer.analyzeMonth(month, widgetSpending(context).transactions)
             val amounts = analysisWidgetAmounts(analysis)
             val updatedAt = System.currentTimeMillis()
-            for (id in appWidgetIds) {
-                val views = analysisViews(context, appWidgetManager.getAppWidgetOptions(id), month, analysis, amounts, updatedAt)
+            for (id in ids) {
+                val views = analysisViews(context, manager.getAppWidgetOptions(id), month, analysis, amounts, updatedAt)
                 setCategoryList(context, views, id, analysis.categories)
-                @Suppress("DEPRECATION")
-                appWidgetManager.notifyAppWidgetViewDataChanged(id, R.id.widget_categories_list)
                 views.setOnClickPendingIntent(R.id.widget_root, openAnalysis)
-                appWidgetManager.updateAppWidget(id, views)
+                manager.updateWithList(id, views, R.id.widget_categories_list)
                 WidgetUpdatedAt.save(context, id, updatedAt)
             }
         }
@@ -101,12 +55,7 @@ class AnalysisWidgetProvider : AppWidgetProvider() {
         const val ACTION_UPDATE_WIDGET = "net.wastu.artha.UPDATE_WIDGET"
 
         fun triggerUpdate(context: Context) {
-            WidgetRefresh.bind(context)
-            val intent = Intent(context, AnalysisWidgetProvider::class.java).apply {
-                action = ACTION_UPDATE_WIDGET
-            }
-            context.sendBroadcast(intent)
-            TransactionsWidgetProvider.triggerUpdate(context)
+            context.sendBroadcast(Intent(context, AnalysisWidgetProvider::class.java).setAction(ACTION_UPDATE_WIDGET))
         }
     }
 }
@@ -143,7 +92,7 @@ private fun analysisViews(
     return RemoteViews(context.packageName, R.layout.widget_analysis).apply {
         setTextViewText(R.id.widget_month_title, month.format(DateTimeFormatter.ofPattern(if (width < 240 * fontScale) "MMM yyyy" else "MMMM yyyy", Locale.US)))
         setTextViewText(R.id.widget_total_amount, amounts.total)
-        setTextViewText(R.id.widget_status, widgetFreshness(updatedAt, updatedAt))
+        setTextViewText(R.id.widget_status, widgetFreshness(updatedAt))
         setViewVisibility(R.id.widget_details, if (detailed) View.VISIBLE else View.GONE)
         // The current month is incomplete. Compare amounts with an explicitly full prior month.
         setViewVisibility(R.id.widget_delta_text, if (amounts.previous == null) View.GONE else View.VISIBLE)
@@ -154,28 +103,10 @@ private fun analysisViews(
     }
 }
 
-/** Android 12+ ships the rows inline; older versions go through [AnalysisWidgetService]. */
 private fun setCategoryList(context: Context, views: RemoteViews, widgetId: Int, categories: List<CategorySpending>) {
-    val template = PendingIntent.getActivity(
-        context,
-        102,
-        openAnalysisIntent(context),
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        else PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-    views.setPendingIntentTemplate(R.id.widget_categories_list, template)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val builder = RemoteViews.RemoteCollectionItems.Builder().setViewTypeCount(1).setHasStableIds(true)
-        for ((index, category) in categories.withIndex()) builder.addItem(index.toLong(), buildCategoryRowView(context, category))
-        views.setRemoteAdapter(R.id.widget_categories_list, builder.build())
-    } else {
-        val serviceIntent = Intent(context, AnalysisWidgetService::class.java).apply {
-            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-            data = toUri(Intent.URI_INTENT_SCHEME).toUri()
-        }
-        @Suppress("DEPRECATION")
-        views.setRemoteAdapter(R.id.widget_categories_list, serviceIntent)
-    }
+    views.setPendingIntentTemplate(R.id.widget_categories_list, widgetTemplate(context, 102, openAnalysisIntent(context)))
+    views.setWidgetList(context, R.id.widget_categories_list, widgetId, AnalysisWidgetService::class.java,
+        categories, viewTypes = 1, rowId = { index, _ -> index.toLong() }) { buildCategoryRowView(context, it) }
 }
 
 internal fun buildCategoryRowView(context: Context, cat: CategorySpending): RemoteViews {
@@ -189,43 +120,12 @@ internal fun buildCategoryRowView(context: Context, cat: CategorySpending): Remo
 
 class AnalysisWidgetService : RemoteViewsService() {
     override fun onGetViewFactory(intent: Intent): RemoteViewsFactory {
-        return AnalysisRemoteViewsFactory(applicationContext)
+        val context = applicationContext
+        return WidgetListFactory(
+            load = { BudgetAnalyzer.analyzeMonth(YearMonth.now(AccountingTime.clock), widgetSpending(context).transactions).categories },
+            viewTypes = 1,
+            rowId = { index, _ -> index.toLong() },
+            rowView = { buildCategoryRowView(context, it) },
+        )
     }
-}
-
-private class AnalysisRemoteViewsFactory(
-    private val context: Context,
-) : RemoteViewsService.RemoteViewsFactory {
-    private var categories: List<CategorySpending> = emptyList()
-
-    override fun onCreate() {}
-
-    override fun onDataSetChanged() {
-        runBlocking(Dispatchers.IO) {
-            try {
-                val month = YearMonth.now(AccountingTime.clock)
-                val analysis = BudgetAnalyzer.analyzeMonth(month, widgetSpending(context).transactions)
-                categories = analysis.categories
-            } catch (e: Exception) { ArthaLog.w("ArthaWidget", "Analysis widget refresh failed", e) }
-        }
-    }
-
-    override fun onDestroy() {
-        categories = emptyList()
-    }
-
-    override fun getCount(): Int = categories.size
-
-    override fun getViewAt(position: Int): RemoteViews? {
-        val cat = categories.getOrNull(position) ?: return null
-        return buildCategoryRowView(context, cat)
-    }
-
-    override fun getLoadingView(): RemoteViews? = null
-
-    override fun getViewTypeCount(): Int = 1
-
-    override fun getItemId(position: Int): Long = position.toLong()
-
-    override fun hasStableIds(): Boolean = true
 }

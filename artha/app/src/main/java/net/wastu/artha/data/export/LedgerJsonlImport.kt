@@ -40,14 +40,8 @@ object LedgerJsonlImport {
                 "transaction" -> {
                     val tx = parseTransaction(row)
                     transactions += tx
-                    labels += ImportedLabels(
-                        key = row.optString("key").ifBlank { tx.key },
-                        category = row.optString("category").takeIf { it.isNotBlank() },
-                        userNote = row.optString("userNote").takeIf { it.isNotBlank() },
-                        reason = row.optString("aiReasoning").takeIf { it.isNotBlank() }
-                            ?: row.optString("categoryReason").takeIf { it.isNotBlank() },
-                        classificationIsManual = row.optBoolean("classificationIsManual"),
-                    )
+                    labels += ImportedLabels(row.optNonBlank("key") ?: tx.key, tx.category, tx.userNote,
+                        tx.aiReasoning, tx.classificationIsManual)
                 }
             }
         }
@@ -55,35 +49,35 @@ object LedgerJsonlImport {
         return LedgerImportResult(transactions, meta, labels)
     }
 
+    /** Text for [key]; null when missing, blank or JSON null (Android's optString reads null as "null"). */
+    private fun JSONObject.optNonBlank(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotBlank() }
+
     private fun parseTransaction(row: JSONObject): UnifiedTransaction {
         val provider = Provider.valueOf(row.getString("provider"))
         val direction = Direction.valueOf(row.getString("direction"))
         val amountMinor = row.getLong("amountMinor")
-        val currency = row.optString("currencyCode", "IDR")
-        val occurredAt = Instant.parse(row.getString("occurredAt"))
-        val description = row.getString("description")
-        val rawPayload = row.getString("rawPayload")
-        val pocketId = row.optString("pocketId").takeIf { it.isNotBlank() }
-        val pocketName = row.optString("pocketName").takeIf { it.isNotBlank() }
-        val pocket = if (!pocketId.isNullOrBlank() && !pocketName.isNullOrBlank()) Pocket(pocketId, pocketName) else null
+        val currency = row.optNonBlank("currencyCode") ?: "IDR"
+        val pocketId = row.optNonBlank("pocketId")
+        val pocketName = row.optNonBlank("pocketName")
         return UnifiedTransaction(
             provider = provider,
             providerTransactionId = row.getString("providerTransactionId"),
             direction = direction,
             money = Money(amountMinor, currency),
-            occurredAt = occurredAt,
-            description = description,
-            rawPayload = rawPayload,
-            pocket = pocket,
+            occurredAt = Instant.parse(row.getString("occurredAt")),
+            description = row.getString("description"),
+            rawPayload = row.getString("rawPayload"),
+            pocket = if (pocketId != null && pocketName != null) Pocket(pocketId, pocketName) else null,
             isQris = row.optBoolean("isQris"),
-            cardLast4 = row.optString("cardLast4").takeIf { it.isNotBlank() },
+            cardLast4 = row.optNonBlank("cardLast4"),
             isReversal = row.optBoolean("isReversal"),
             isConfirmed = row.optBoolean("isConfirmed", true),
-            canonicalKey = row.optString("canonicalKey").takeIf { it.isNotBlank() },
-            userNote = row.optString("userNote").takeIf { it.isNotBlank() },
-            category = row.optString("category").takeIf { it.isNotBlank() },
+            canonicalKey = row.optNonBlank("canonicalKey"),
+            userNote = row.optNonBlank("userNote"),
+            category = row.optNonBlank("category"),
             classificationIsManual = row.optBoolean("classificationIsManual"),
-            aiReasoning = row.optString("aiReasoning").takeIf { it.isNotBlank() },
+            aiReasoning = row.optNonBlank("aiReasoning"),
         )
     }
 }

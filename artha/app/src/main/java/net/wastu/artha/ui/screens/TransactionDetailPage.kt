@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMoney
 import net.wastu.artha.data.analysis.AnalysisSnapshot
 import net.wastu.artha.data.analysis.CategorySource
 import net.wastu.artha.data.analysis.PaymentCategoryState
@@ -31,7 +32,6 @@ import net.wastu.artha.data.analysis.paymentCategoryStateLabel
 import net.wastu.artha.ui.ArthaViewModel
 import net.wastu.artha.ui.GroupRecord
 import net.wastu.artha.ui.formatDate
-import net.wastu.artha.ui.formatMoney
 import net.wastu.artha.ui.originalPaymentMoney
 import net.wastu.artha.ui.paymentRowAmount
 import net.wastu.artha.ui.theme.expenseColor
@@ -110,7 +110,7 @@ internal fun TransactionDetailPage(
             // With records shown, the original charge and net already appear in the Records section.
             if (!credit && isReversal && records.isEmpty()) DetailRow("Original charge", formatMoney(originalPaymentMoney(record)))
             val feedback = state.savedFeedback
-            if (feedback != null && feedback != "Category saved" && !feedback.startsWith("Updated ")) {
+            if (feedback != null && feedback != "Category saved") {
                 SaveFeedback(feedback, false)
             }
             Text(humanTitle, style = MaterialTheme.typography.titleLargeEmphasized)

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,6 +40,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -53,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.wastu.artha.core.model.Direction
+import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
 import net.wastu.artha.core.model.iconRes
 import net.wastu.artha.data.analysis.PaymentCategoryState
@@ -67,8 +67,26 @@ import net.wastu.artha.ui.theme.incomeColor
 import net.wastu.artha.ui.transactionHumanLine
 import net.wastu.artha.ui.transactionTags
 
+/** How search matches are marked. */
 @Composable
-fun HighlightedText(
+internal fun highlightStyle() = SpanStyle(
+    background = MaterialTheme.colorScheme.primaryContainer,
+    color = MaterialTheme.colorScheme.onPrimaryContainer,
+    fontWeight = FontWeight.Bold,
+)
+
+/** Styles every case-insensitive match of [query] in [text], which starts at [offset] in this string. */
+internal fun AnnotatedString.Builder.addHighlights(text: String, query: String, style: SpanStyle, offset: Int = 0) {
+    if (query.isBlank()) return
+    var match = text.indexOf(query, ignoreCase = true)
+    while (match >= 0) {
+        addStyle(style, offset + match, offset + match + query.length)
+        match = text.indexOf(query, startIndex = match + 1, ignoreCase = true)
+    }
+}
+
+@Composable
+private fun HighlightedText(
     text: String,
     query: String,
     style: TextStyle,
@@ -77,28 +95,17 @@ fun HighlightedText(
     color: Color = Color.Unspecified,
     maxLines: Int = 1,
 ) {
-    val background = MaterialTheme.colorScheme.primaryContainer
-    val foreground = MaterialTheme.colorScheme.onPrimaryContainer
-    val highlighted = remember(text, query, background, foreground) {
+    val highlight = highlightStyle()
+    val highlighted = remember(text, query, highlight) {
         buildAnnotatedString {
             append(text)
-            if (query.isNotBlank()) {
-                var start = text.indexOf(query, ignoreCase = true)
-                while (start >= 0) {
-                    addStyle(
-                        SpanStyle(background = background, color = foreground, fontWeight = FontWeight.Bold),
-                        start, start + query.length,
-                    )
-                    start = text.indexOf(query, startIndex = start + 1, ignoreCase = true)
-                }
-            }
+            addHighlights(text, query, highlight)
         }
     }
     Text(highlighted, modifier = modifier, style = style, fontWeight = fontWeight,
         color = color, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TransactionRow(
     transaction: UnifiedTransaction,
@@ -112,11 +119,15 @@ fun TransactionRow(
     // A readable group drops the Grouped pill for an icon overlay; unreadable keeps the pill.
     val groupBadge = remember(transaction) { groupBadgeInfo(transaction) }.takeIf { tags.any { it.kind == TransactionTagKind.GROUPED } }
     val rowTags = if (groupBadge != null) tags.filter { it.kind != TransactionTagKind.GROUPED } else tags
-    val movedMoney = tags.any { it.kind == TransactionTagKind.REVERSED || it.kind == TransactionTagKind.REFUND || it.kind == TransactionTagKind.TRANSFER }
+    // Reversed charges and own transfers aren't spending: no category, and a muted amount.
+    val moved = reversed || transaction.type == TransactionType.TRANSFER
     val title = remember(transaction) { transactionHumanLine(transaction) }
     val amount = remember(transaction) { paymentRowAmount(transaction) }
-    // Reversed charges and own transfers aren't spending, so their amounts are not shown as expenses.
-    val amountColor = if (reversed || tags.any { it.kind == TransactionTagKind.TRANSFER }) MaterialTheme.colorScheme.onSurfaceVariant else if (transaction.direction == Direction.CREDIT) incomeColor() else expenseColor()
+    val amountColor = when {
+        moved -> MaterialTheme.colorScheme.onSurfaceVariant
+        transaction.direction == Direction.CREDIT -> incomeColor()
+        else -> expenseColor()
+    }
     val payloadValues by produceState(initialValue = emptyList<String>(), transaction.rawPayload, highlightQuery.isNotBlank()) {
         value = if (highlightQuery.isBlank()) emptyList() else withContext(Dispatchers.Default) { payloadTextValues(transaction.rawPayload) }
     }
@@ -156,7 +167,7 @@ fun TransactionRow(
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(formatTime(transaction.occurredAt), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!movedMoney) {
+                    if (!moved) {
                         val busyLabel = paymentCategoryStateLabel(categoryState)
                         if (categoryState != PaymentCategoryState.IDLE && busyLabel != null) {
                             Row(

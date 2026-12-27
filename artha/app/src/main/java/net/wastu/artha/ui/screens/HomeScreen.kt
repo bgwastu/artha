@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
@@ -67,7 +68,6 @@ import net.wastu.artha.ui.LedgerState
 import net.wastu.artha.ui.Page
 import net.wastu.artha.ui.PageStack
 import net.wastu.artha.ui.components.BannerHost
-import net.wastu.artha.ui.components.collectOrDefault
 
 internal enum class Destination(val label: String, val icon: ImageVector) {
     TRANSACTIONS("Transactions", Icons.AutoMirrored.Filled.List),
@@ -83,17 +83,12 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(
-    ledgerState: LedgerState,
-    onRetryLedger: () -> Unit,
-    enabledProviders: Set<Provider> = Provider.entries.toSet(),
-    importMode: ImportMode = ImportMode.IDLE,
-    syncingProvider: Provider? = null,
-    providerCounts: Map<Provider, Int> = emptyMap(),
-    onRefresh: () -> Unit = {},
-    onProviderEnabled: (Provider, Boolean) -> Unit = { _, _ -> },
-    viewModel: ArthaViewModel? = null,
-) {
+fun HomeScreen(viewModel: ArthaViewModel) {
+    val ledgerState by viewModel.ledgerState.collectAsStateWithLifecycle()
+    val enabledProviders by viewModel.enabledProviders.collectAsStateWithLifecycle()
+    val importMode by viewModel.importMode.collectAsStateWithLifecycle()
+    val syncingProvider by viewModel.syncingProvider.collectAsStateWithLifecycle()
+    val providerCounts by viewModel.providerCounts.collectAsStateWithLifecycle()
     val saveableStateHolder = rememberSaveableStateHolder()
     var transactionFilters by rememberSaveable(stateSaver = TransactionFiltersSaver) { mutableStateOf(TransactionFilters()) }
     var destination by rememberSaveable(stateSaver = Destination.Saver) { mutableStateOf(Destination.TRANSACTIONS) }
@@ -114,8 +109,8 @@ fun HomeScreen(
     HomeFeedbackEffects(viewModel, snackbarHost, pages)
 
     val manualImport = importMode == ImportMode.MANUAL
-    val diagnostics by viewModel?.providerDiagnostics.collectOrDefault(emptyMap())
-    val importEnabled by viewModel?.importEnabled.collectOrDefault(emptySet())
+    val diagnostics by viewModel.providerDiagnostics.collectAsStateWithLifecycle()
+    val importEnabled by viewModel.importEnabled.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(lifecycle) {
@@ -129,13 +124,13 @@ fun HomeScreen(
     val sourceIssues = remember(diagnostics, importEnabled, providerCounts, now) {
         sourceHealthIssues(diagnostics, importEnabled, providerCounts, now)
     }
-    val ledgerLoadFailed by viewModel?.ledgerLoadFailed.collectOrDefault(false)
-    val categoryFilter by viewModel?.categoryFilter.collectOrDefault(null)
-    val targetDestination by viewModel?.targetDestination.collectOrDefault(null)
+    val ledgerLoadFailed by viewModel.ledgerLoadFailed.collectAsStateWithLifecycle()
+    val categoryFilter by viewModel.categoryFilter.collectAsStateWithLifecycle()
+    val targetDestination by viewModel.targetDestination.collectAsStateWithLifecycle()
     LaunchedEffect(targetDestination) {
         targetDestination?.let {
             destination = Destination.named(it)
-            viewModel?.setTargetDestination(null)
+            viewModel.setTargetDestination(null)
         }
     }
 
@@ -144,12 +139,12 @@ fun HomeScreen(
         destination = Destination.TRANSACTIONS
     }
     BackHandler(enabled = destination == Destination.TRANSACTIONS && categoryFilter != null && nothingOpen) {
-        viewModel?.closeCategoryTransactions()
+        viewModel.closeCategoryTransactions()
     }
     BackHandler(enabled = pages.top != null) { pages.back() }
 
     val selected = selectedKey?.let { key ->
-        val latestTransactions by viewModel?.allTransactions.collectOrDefault(emptyList())
+        val latestTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
         latestTransactions.firstOrNull { it.key == key } ?: selectedFallback?.takeIf { it.key == key }
     }
     val closeDetails = { selectedKey = null; selectedFallback = null }
@@ -157,18 +152,20 @@ fun HomeScreen(
     val largeNavigationText = LocalDensity.current.fontScale > 1.3f
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val showDetailsPane = maxWidth >= 1080.dp && maxHeight >= 480.dp && destination == Destination.TRANSACTIONS && !showSearch && selected != null
+        // Full-screen pages and search cover the pane, so details open in a sheet above them instead.
+        val showDetailsPane = maxWidth >= 1080.dp && maxHeight >= 480.dp && destination == Destination.TRANSACTIONS &&
+            !showSearch && pages.top == null && selected != null
         val showRail = maxWidth >= 600.dp && maxHeight >= 480.dp
         val barBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         Scaffold(
             snackbarHost = { BannerHost(snackbarHost) },
-            modifier = (if (showSearch) Modifier.clearAndSetSemantics {} else Modifier)
+            modifier = (if (showSearch || pages.top != null) Modifier.clearAndSetSemantics {} else Modifier)
                 .nestedScroll(barBehavior.nestedScrollConnection),
             topBar = {
                 HomeTopBar(
                     destination = destination,
                     showBackToAnalysis = destination == Destination.TRANSACTIONS && categoryFilter != null,
-                    onBackToAnalysis = { viewModel?.closeCategoryTransactions() },
+                    onBackToAnalysis = { viewModel.closeCategoryTransactions() },
                     scrollBehavior = barBehavior,
                     syncStatus = if (importMode == ImportMode.AUTOMATIC) {
                         syncingProvider?.let { "Syncing ${it.displayName}" } ?: "Syncing"
@@ -184,7 +181,7 @@ fun HomeScreen(
                     LedgerActionsToolbar(
                         manuallySyncing = manualImport,
                         onSearch = { showSearch = true },
-                        onSync = onRefresh,
+                        onSync = viewModel::refresh,
                         onFilter = { showFilter = true },
                     )
                 }
@@ -196,7 +193,7 @@ fun HomeScreen(
             Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 if (showRail) HomeNavigationRail(destination, largeNavigationText) { destination = it }
                 Column(Modifier.weight(1f)) {
-                    if (ledgerLoadFailed && ledgerState is LedgerState.Ready) LedgerLoadFailedBanner(onRetryLedger)
+                    if (ledgerLoadFailed && ledgerState is LedgerState.Ready) LedgerLoadFailedBanner(viewModel::retryLedger)
                     AnimatedVisibility(visible = manualImport, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                         LinearWavyProgressIndicator(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
@@ -233,7 +230,7 @@ fun HomeScreen(
                                             syncing = importMode != ImportMode.IDLE,
                                             enabledProviders = enabledProviders,
                                             onTransaction = openTransaction,
-                                            onRetry = onRetryLedger,
+                                            onRetry = viewModel::retryLedger,
                                             showFilter = showFilter,
                                             onDismissFilter = { showFilter = false },
                                             viewModel = viewModel,
@@ -247,17 +244,14 @@ fun HomeScreen(
                                         }
                                     }
                                 }
-                                Destination.ANALYSIS -> if (viewModel != null) {
-                                    AnalysisScreen(
-                                        viewModel = viewModel,
-                                        onOpenTransaction = openTransaction,
-                                        onOpenCategories = { pages.open(Page.CATEGORIES) },
-                                        onOpenCategoryReview = { pages.open(Page.REVIEW) },
-                                        onOpenAiCategories = { pages.open(Page.AI) },
-                                        sourceIssues = sourceIssues,
-                                        onOpenSource = openSource,
-                                    )
-                                }
+                                Destination.ANALYSIS -> AnalysisScreen(
+                                    viewModel = viewModel,
+                                    onOpenCategories = { pages.open(Page.CATEGORIES) },
+                                    onOpenCategoryReview = { pages.open(Page.REVIEW) },
+                                    onOpenAiCategories = { pages.open(Page.AI) },
+                                    sourceIssues = sourceIssues,
+                                    onOpenSource = openSource,
+                                )
                                 Destination.SETTINGS -> SettingsScreen(viewModel, onOpen = pages::open)
                             }
                         }
@@ -272,7 +266,7 @@ fun HomeScreen(
                     onBack = { showSearch = false },
                     onTransaction = openTransaction,
                     viewModel = viewModel,
-                    onRetry = onRetryLedger,
+                    onRetry = viewModel::retryLedger,
                 )
             }
         }
@@ -284,7 +278,7 @@ fun HomeScreen(
             syncingProvider = syncingProvider,
             providerCounts = providerCounts,
             directSource = directSource,
-            onProviderEnabled = onProviderEnabled,
+            onProviderEnabled = viewModel::setProviderEnabled,
             onBack = pages::back,
             onOpenTransaction = openTransaction,
         )
@@ -296,13 +290,16 @@ fun HomeScreen(
 
 /** Snackbars for import results and finished categorization runs. */
 @Composable
-private fun HomeFeedbackEffects(viewModel: ArthaViewModel?, snackbarHost: SnackbarHostState, pages: PageStack) {
-    val importFeedback by viewModel?.importFeedback.collectOrDefault(null)
+private fun HomeFeedbackEffects(viewModel: ArthaViewModel, snackbarHost: SnackbarHostState, pages: PageStack) {
+    val importFeedback by viewModel.importFeedback.collectAsStateWithLifecycle()
     LaunchedEffect(importFeedback?.sequence) {
-        importFeedback?.let { snackbarHost.showSnackbar(it.message) }
+        importFeedback?.takeIf { it.sequence > viewModel.announcedImport }?.let {
+            snackbarHost.showSnackbar(it.message)
+            viewModel.announcedImport = it.sequence
+        }
     }
     LaunchedEffect(viewModel) {
-        viewModel?.categoryRunResults?.collect {
+        viewModel.categoryRunResults.collect {
             val result = snackbarHost.showSnackbar(
                 categoryRunMessage(it),
                 actionLabel = if (it.review > 0 || it.failed > 0) "Review" else null,

@@ -13,6 +13,7 @@ use crate::model::{
 };
 use crate::text;
 use crate::time;
+use crate::view::opt_text;
 
 const DAY: i64 = 86_400;
 /// GoPay moves into its own savings pocket (GoPay Tabungan); always the user's own money.
@@ -53,14 +54,17 @@ impl Evidence {
     fn new(tx: &Transaction) -> Evidence {
         let p = payload(tx);
         let s = |name: &str| json::opt_string(&p, name);
+        let t = |name: &str| opt_text(&p, name);
         let field = |name: &str| fields(&p).map(|f| json::opt_string(f, name));
-        let code = text::or_if_blank(s("code"), || field("f1").unwrap_or_default());
-        let reference = text::or_if_blank(s("originalChargeId"), || s("paymentReference"));
-        let order = text::or_if_blank(text::or_if_blank(s("orderNumber"), || s("orderId")), || {
-            s("order_id")
+        let code = text::or_if_blank(t("code"), || {
+            fields(&p).map(|f| opt_text(f, "f1")).unwrap_or_default()
         });
-        let origin = s("origin");
-        let merchant = text::lower(text::trim(&text::or_if_blank(s("counterpart"), || {
+        let reference = text::or_if_blank(t("originalChargeId"), || t("paymentReference"));
+        let order = text::or_if_blank(text::or_if_blank(t("orderNumber"), || t("orderId")), || {
+            t("order_id")
+        });
+        let origin = t("origin");
+        let merchant = text::lower(text::trim(&text::or_if_blank(t("counterpart"), || {
             tx.description.clone()
         })));
         let internal = !INTEREST_CODES.contains(&code.as_str())
@@ -263,70 +267,48 @@ fn claims<'a>(choices: impl Iterator<Item = &'a Vec<usize>>) -> HashMap<usize, u
     counts
 }
 
-/// Only unambiguous reciprocal candidates are fused.
-fn pair(
-    primary: &[&Evidence],
-    secondary: &[&Evidence],
-    window_seconds: i64,
-    candidate: impl Fn(&Evidence, &Evidence) -> bool,
-    merge: impl Fn(&Transaction, &Transaction) -> Transaction,
-) -> Vec<Transaction> {
-    let mut index: HashMap<(&str, i64, Provider, Direction), Vec<usize>> = HashMap::new();
-    for (i, s) in secondary.iter().enumerate() {
-        index
-            .entry((
-                &s.tx.money.currency,
-                s.tx.money.amount_minor,
-                s.tx.provider,
-                s.tx.direction,
-            ))
+/// Both sides of GoPay moves that stayed the user's own money: savings sweeps, and bank withdrawals paired
+/// one-to-one with the nearest Jago deposit of the same amount.
+fn own_transfer_keys(rows: &[Evidence]) -> HashSet<String> {
+    let mut deposits: HashMap<(&str, i64), Vec<&Evidence>> = HashMap::new();
+    for e in rows.iter().filter(|e| {
+        e.tx.provider == Provider::Jago
+            && e.tx.direction == Direction::Credit
+            && !e.refund
+            && !e.internal
+    }) {
+        deposits
+            .entry((&e.tx.money.currency, e.tx.money.amount_minor))
             .or_default()
-            .push(i);
+            .push(e);
     }
-    for rows in index.values_mut() {
-        rows.sort_by_key(|i| secondary[*i].tx.occurred_at);
+    let mut own = HashSet::new();
+    let mut ordered: Vec<&Evidence> = rows.iter().collect();
+    ordered.sort_by_key(|e| e.tx.occurred_at);
+    for row in ordered {
+        let t = &row.tx;
+        if t.provider != Provider::Gojek || t.direction != Direction::Debit {
+            continue;
+        }
+        let tier = json::opt_string(&row.payload, "serviceTier");
+        if tier == GOPAY_SAVINGS_SWEEP {
+            own.insert(row.key.clone());
+        }
+        if !GOPAY_BANK_TRANSFERS.contains(&tier.as_str()) {
+            continue;
+        }
+        let nearest = deposits
+            .get(&(t.money.currency.as_str(), t.money.amount_minor))
+            .into_iter()
+            .flatten()
+            .filter(|d| !own.contains(&d.key) && close(&d.tx, t, OWN_TRANSFER_WINDOW_SECONDS))
+            .min_by_key(|d| (t.occurred_at as i128 - d.tx.occurred_at as i128).abs());
+        if let Some(deposit) = nearest {
+            own.insert(row.key.clone());
+            own.insert(deposit.key.clone());
+        }
     }
-    let mut choices: IndexMap<&str, Vec<usize>> = IndexMap::new();
-    for p in primary {
-        let rows = index
-            .get(&(
-                p.tx.money.currency.as_str(),
-                p.tx.money.amount_minor,
-                p.tx.provider,
-                p.tx.direction.opposite(),
-            ))
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        let near = within(rows, p.tx.occurred_at, window_seconds, |i| {
-            secondary[*i].tx.occurred_at
-        });
-        choices.insert(
-            &p.key,
-            near.iter()
-                .copied()
-                .filter(|i| candidate(p, secondary[*i]))
-                .collect(),
-        );
-    }
-    let counts = claims(choices.values());
-    let mut used = HashSet::new();
-    let mut result: Vec<Transaction> = primary
-        .iter()
-        .map(|p| match sole(choices.get(p.key.as_str()), &counts) {
-            Some(i) => {
-                used.insert(secondary[i].key.as_str());
-                merge(&p.tx, &secondary[i].tx)
-            }
-            None => p.tx.clone(),
-        })
-        .collect();
-    result.extend(
-        secondary
-            .iter()
-            .filter(|s| !used.contains(s.key.as_str()))
-            .map(|s| s.tx.clone()),
-    );
-    result
+    own
 }
 
 /// The e-wallet a Jago top-up funds, and whether it is a top-up at all; None when Artha can't read that wallet.
@@ -358,48 +340,29 @@ pub fn reconcile_ledger(transactions: &[Transaction]) -> Vec<Transaction> {
         .iter()
         .filter(|t| seen.insert(t.key()))
         .collect();
+    let rows: Vec<Evidence> = unique.iter().map(|t| Evidence::new(t)).collect();
     // Structural evidence only; never the account holder's name. Sources with saved data count as connected.
-    let connected: HashSet<Provider> = unique.iter().map(|t| t.provider).collect();
-    let mut credits: HashMap<(&str, i64), Vec<&Transaction>> = HashMap::new();
-    for t in unique.iter().filter(|t| t.direction == Direction::Credit) {
-        credits
-            .entry((&t.money.currency, t.money.amount_minor))
-            .or_default()
-            .push(t);
-    }
-    let deposited_elsewhere = |t: &Transaction| {
-        credits
-            .get(&(t.money.currency.as_str(), t.money.amount_minor))
-            .is_some_and(|rows| {
-                rows.iter()
-                    .any(|c| c.provider != t.provider && close(c, t, OWN_TRANSFER_WINDOW_SECONDS))
-            })
-    };
-    let initial: Vec<Transaction> = unique
+    let connected: HashSet<Provider> = rows.iter().map(|e| e.tx.provider).collect();
+    let own = own_transfer_keys(&rows);
+    let initial: Vec<Transaction> = rows
         .iter()
-        .map(|t| {
-            let e = Evidence::new(t);
-            let tier = json::opt_string(&e.payload, "serviceTier");
-            let own_transfer = t.provider == Provider::Gojek
-                && t.direction == Direction::Debit
-                && (tier == GOPAY_SAVINGS_SWEEP
-                    || (GOPAY_BANK_TRANSFERS.contains(&tier.as_str()) && deposited_elsewhere(t)));
-            let (top_up, wallet) = if t.provider == Provider::Jago
-                && e.funding
-                && !e.internal
-                && !json::opt_bool(&e.payload, "isPocketTransfer")
-            {
-                topped_up_wallet(&e)
+        .map(|e| {
+            let t = &e.tx;
+            // Pocket and own-account moves already read as transfers; funding is money leaving for a wallet.
+            let wallet_funding =
+                e.funding && !e.internal && !json::opt_bool(&e.payload, "isPocketTransfer");
+            let (top_up, wallet) = if wallet_funding && t.provider == Provider::Jago {
+                topped_up_wallet(e)
             } else {
                 (false, None)
             };
             // A top-up into a wallet Artha can't read is where the spending ends for Artha, so it counts.
             let untracked_top_up = top_up && wallet.is_none_or(|w| !connected.contains(&w));
-            let raw_payload = if own_transfer {
+            let raw_payload = if own.contains(&e.key) {
                 with_flag(&e.payload, "isOwnTransfer")
             } else if untracked_top_up {
                 with_flag(&e.payload, "untrackedWalletTopUp")
-            } else if e.funding {
+            } else if wallet_funding {
                 with_flag(&e.payload, "isWalletFunding")
             } else {
                 t.raw_payload.clone()
@@ -407,7 +370,7 @@ pub fn reconcile_ledger(transactions: &[Transaction]) -> Vec<Transaction> {
             Transaction {
                 is_confirmed: e.confirmed,
                 raw_payload,
-                ..(*t).clone()
+                ..t.clone()
             }
         })
         .collect();
@@ -441,6 +404,8 @@ pub fn reconcile_ledger(transactions: &[Transaction]) -> Vec<Transaction> {
     }
 
     let mut choices: IndexMap<&str, Vec<usize>> = IndexMap::new();
+    // Orders whose candidates share a payment reference.
+    let mut referenced: HashSet<&str> = HashSet::new();
     for o in &orders {
         let order_id = text::or_if_blank(o.order.clone(), || {
             o.tx.provider_transaction_id
@@ -474,7 +439,7 @@ pub fn reconcile_ledger(transactions: &[Transaction]) -> Vec<Transaction> {
                     let e = &bank[*i];
                     let field = |name: &str| {
                         fields(&e.payload)
-                            .map(|f| json::opt_string(f, name))
+                            .map(|f| opt_text(f, name))
                             .unwrap_or_default()
                     };
                     let refs: Vec<String> = [e.reference.clone(), field("f6"), field("f18")]
@@ -486,17 +451,38 @@ pub fn reconcile_ledger(transactions: &[Transaction]) -> Vec<Transaction> {
                 })
                 .collect()
         };
+        if !exact.is_empty() {
+            referenced.insert(&o.key);
+        }
         choices.insert(&o.key, if exact.is_empty() { candidates } else { exact });
     }
-    let counts = claims(choices.values());
     let mut assigned: IndexMap<&str, usize> = IndexMap::new();
-    for o in &orders {
-        if let Some(b) = sole(choices.get(o.key.as_str()), &counts) {
-            assigned.insert(&o.key, b);
+    let mut taken: HashSet<&str> = HashSet::new();
+    // A shared reference is proof, so those pairs settle before same-amount guesses compete for the row.
+    for referenced_only in [true, false] {
+        let open: IndexMap<&str, Vec<usize>> = choices
+            .iter()
+            .filter(|(k, _)| {
+                (!referenced_only || referenced.contains(*k)) && !assigned.contains_key(*k)
+            })
+            .map(|(k, v)| {
+                let free = v
+                    .iter()
+                    .copied()
+                    .filter(|b| !taken.contains(bank[*b].key.as_str()))
+                    .collect();
+                (*k, free)
+            })
+            .collect();
+        let counts = claims(open.values());
+        for (k, v) in &open {
+            if let Some(b) = sole(Some(v), &counts) {
+                assigned.insert(k, b);
+                taken.insert(&bank[b].key);
+            }
         }
     }
     // Contested candidates (repeated amounts) resolve one-to-one by nearest time, within a day.
-    let mut taken: HashSet<&str> = assigned.values().map(|b| bank[*b].key.as_str()).collect();
     let order_by_key: HashMap<&str, &Evidence> =
         orders.iter().map(|o| (o.key.as_str(), o)).collect();
     let mut contested: Vec<(&Evidence, usize, i128)> = Vec::new();
@@ -534,8 +520,11 @@ pub fn reconcile_ledger(transactions: &[Transaction]) -> Vec<Transaction> {
         .iter()
         .map(|o| match assigned.get(o.key.as_str()) {
             None => {
-                // Plausible partners that remain unassigned could double count this payment.
-                if choices.get(o.key.as_str()).is_some_and(|c| !c.is_empty()) && o.tx.is_confirmed {
+                // A partner nobody claimed could be this same payment, so counting both would double it.
+                let unclaimed = choices
+                    .get(o.key.as_str())
+                    .is_some_and(|c| c.iter().any(|b| !taken.contains(bank[*b].key.as_str())));
+                if o.tx.is_confirmed && unclaimed {
                     Transaction {
                         is_confirmed: false,
                         ..o.tx.clone()
@@ -546,7 +535,7 @@ pub fn reconcile_ledger(transactions: &[Transaction]) -> Vec<Transaction> {
             }
             Some(b) => {
                 matched.insert(bank[*b].key.as_str());
-                merge_grouped_transaction(&o.tx, &bank[*b].tx, Provider::Jago)
+                merge_grouped_transaction(&o.tx, &bank[*b].tx)
             }
         })
         .collect();
@@ -595,11 +584,7 @@ fn reconcile_order_payments(transactions: Vec<Transaction>) -> Vec<Transaction> 
         }
         consumed.insert(payment.key.as_str());
         consumed.insert(order.key.as_str());
-        combined.push(merge_grouped_transaction(
-            &order.tx,
-            &payment.tx,
-            payment.tx.provider,
-        ));
+        combined.push(merge_grouped_transaction(&order.tx, &payment.tx));
     }
     combined.extend(
         facts
@@ -678,7 +663,7 @@ fn reconcile_wallet_receipts(transactions: Vec<Transaction>) -> Vec<Transaction>
             Some(i) => {
                 let w = wallets[i];
                 consumed.insert(w.key.as_str());
-                merge_grouped_transaction(&r.tx, &w.tx, w.tx.provider)
+                merge_grouped_transaction(&r.tx, &w.tx)
             }
             None if choices.get(r.key.as_str()).is_some_and(|c| !c.is_empty()) => Transaction {
                 is_confirmed: false,
@@ -697,66 +682,78 @@ fn reconcile_wallet_receipts(transactions: Vec<Transaction>) -> Vec<Transaction>
     updated
 }
 
-fn pocket_name(tx: &Transaction) -> &str {
-    tx.pocket.as_ref().map_or("Pocket", |p| p.name.as_str())
-}
-
-pub fn reconcile_pocket_transfers(transactions: Vec<Transaction>) -> Vec<Transaction> {
+/// Only unambiguous reciprocal debit and credit are fused.
+fn reconcile_pocket_transfers(transactions: Vec<Transaction>) -> Vec<Transaction> {
     let facts: Vec<Evidence> = transactions.iter().map(Evidence::new).collect();
-    let internal: Vec<&Evidence> = facts
+    let moves: Vec<&Evidence> = facts
         .iter()
-        .filter(|f| f.tx.provider == Provider::Jago && f.internal)
+        .filter(|f| f.tx.provider == Provider::Jago && f.internal && f.tx.pocket.is_some())
         .collect();
-    let debits: Vec<&Evidence> = internal
-        .iter()
-        .copied()
-        .filter(|f| f.tx.direction == Direction::Debit)
-        .collect();
-    let credits: Vec<&Evidence> = internal
+    let credits: Vec<&Evidence> = moves
         .iter()
         .copied()
         .filter(|f| f.tx.direction == Direction::Credit)
         .collect();
-    let mut paired = pair(
-        &debits,
-        &credits,
-        60,
-        |d, c| {
-            close(&d.tx, &c.tx, 60)
-                && match (&d.tx.pocket, &c.tx.pocket) {
-                    (Some(from), Some(to)) => from.id != to.id,
-                    _ => false,
-                }
-                && ((d.code.starts_with("SAD") && c.code.starts_with("SAC"))
-                    || (!text::is_blank(&d.reference) && d.reference == c.reference))
-        },
-        |d, c| {
-            let (from, to) = (pocket_name(d), pocket_name(c));
-            let mut p = payload(d);
-            p.insert("isPocketTransfer".into(), Value::Bool(true));
-            p.insert(
-                "groupedTransactions".into(),
-                Value::Array(vec![
-                    group_entry(d, &format!("From {from}"), None),
-                    group_entry(c, &format!("To {to}"), None),
-                ]),
-            );
+    let mut choices: IndexMap<&str, Vec<usize>> = IndexMap::new();
+    for d in moves.iter().filter(|f| f.tx.direction == Direction::Debit) {
+        let options = credits
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| {
+                c.tx.money == d.tx.money
+                    && close(&d.tx, &c.tx, 60)
+                    && d.tx.pocket.as_ref().map(|p| &p.id) != c.tx.pocket.as_ref().map(|p| &p.id)
+                    && ((d.code.starts_with("SAD") && c.code.starts_with("SAC"))
+                        || (!text::is_blank(&d.reference) && d.reference == c.reference))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        choices.insert(&d.key, options);
+    }
+    let counts = claims(choices.values());
+    let mut merged: HashMap<&str, Transaction> = HashMap::new();
+    let mut used = HashSet::new();
+    for d in &moves {
+        let Some(i) = sole(choices.get(d.key.as_str()), &counts) else {
+            continue;
+        };
+        let c = credits[i];
+        let name = |t: &Transaction| {
+            t.pocket
+                .as_ref()
+                .map(|p| p.name.clone())
+                .unwrap_or_default()
+        };
+        let (from, to) = (name(&d.tx), name(&c.tx));
+        let mut p = payload(&d.tx);
+        p.insert("isPocketTransfer".into(), Value::Bool(true));
+        p.insert(
+            "groupedTransactions".into(),
+            Value::Array(vec![
+                group_entry(&d.tx, &format!("From {from}")),
+                group_entry(&c.tx, &format!("To {to}")),
+            ]),
+        );
+        merged.insert(
+            &d.key,
             Transaction {
                 description: format!("Pocket Transfer: {from} to {to}"),
                 category: None,
                 raw_payload: json::write_object(&p),
-                ..d.clone()
-            }
-        },
-    );
-    let keys: HashSet<&str> = internal.iter().map(|f| f.key.as_str()).collect();
-    paired.extend(
-        facts
-            .iter()
-            .filter(|f| !keys.contains(f.key.as_str()))
-            .map(|f| f.tx.clone()),
-    );
-    paired
+                ..d.tx.clone()
+            },
+        );
+        used.insert(c.key.as_str());
+    }
+    facts
+        .iter()
+        .filter(|f| !used.contains(f.key.as_str()))
+        .map(|f| {
+            merged
+                .remove(f.key.as_str())
+                .unwrap_or_else(|| f.tx.clone())
+        })
+        .collect()
 }
 
 pub fn reconcile_reversals(transactions: Vec<Transaction>) -> Vec<Transaction> {
@@ -828,8 +825,8 @@ pub fn reconcile_reversals(transactions: Vec<Transaction>) -> Vec<Transaction> {
         );
         let mut groups = json::opt_array(&p, "groupedTransactions")
             .cloned()
-            .unwrap_or_else(|| vec![group_entry(&d.tx, "Original Charge", None)]);
-        groups.push(group_entry(&c.tx, "Refund", None));
+            .unwrap_or_else(|| vec![group_entry(&d.tx, "Original Charge")]);
+        groups.push(group_entry(&c.tx, "Refund"));
         p.insert("groupedTransactions".into(), Value::Array(groups));
         replacements.insert(
             &d.key,
@@ -1019,12 +1016,8 @@ fn reconcile_partial_refunds(transactions: Vec<Transaction>) -> Vec<Transaction>
             p.insert("refundedAmountMinor".into(), refunded.into());
             let mut groups = json::opt_array(&p, "groupedTransactions")
                 .cloned()
-                .unwrap_or_else(|| vec![group_entry(debit, "Original Charge", None)]);
-            groups.extend(
-                credits
-                    .iter()
-                    .map(|c| group_entry(c, "Partial Refund", None)),
-            );
+                .unwrap_or_else(|| vec![group_entry(debit, "Original Charge")]);
+            groups.extend(credits.iter().map(|c| group_entry(c, "Partial Refund")));
             p.insert("groupedTransactions".into(), Value::Array(groups));
             let remaining = debit.money.amount_minor - refunded;
             let mut money = debit.money.clone();
@@ -1050,11 +1043,7 @@ fn reconcile_partial_refunds(transactions: Vec<Transaction>) -> Vec<Transaction>
         .collect()
 }
 
-pub fn merge_grouped_transaction(
-    primary: &Transaction,
-    secondary: &Transaction,
-    secondary_provider: Provider,
-) -> Transaction {
+pub fn merge_grouped_transaction(primary: &Transaction, secondary: &Transaction) -> Transaction {
     let p = payload(primary);
     let mut grouped: Vec<Value> = match json::opt_array(&p, "groupedTransactions") {
         Some(existing) if !existing.is_empty() => {
@@ -1069,37 +1058,36 @@ pub fn merge_grouped_transaction(
                 Provider::Gojek | Provider::Grab => "Trip / Ride",
                 Provider::Jago => "Transaction",
             };
-            vec![group_entry(primary, role, None)]
+            vec![group_entry(primary, role)]
         }
     };
     let present = grouped.iter().filter_map(Value::as_object).any(|g| {
-        json::opt_string(g, "provider") == secondary_provider.name()
+        json::opt_string(g, "provider") == secondary.provider.name()
             && json::opt_string(g, "providerTransactionId") == secondary.provider_transaction_id
     });
     if !present {
-        let role = if secondary_provider == Provider::Jago {
+        let role = if secondary.provider == Provider::Jago {
             if secondary.card_last4.is_some() {
                 "Card Payment"
             } else {
                 "Bank Payment"
             }
-        } else if WALLET_ORIGINS.contains(&json::opt_string(&payload(secondary), "origin").as_str())
-        {
+        } else if WALLET_ORIGINS.contains(&opt_text(&payload(secondary), "origin").as_str()) {
             "Wallet Payment"
         } else {
             "Linked Record"
         };
-        grouped.push(group_entry(secondary, role, Some(secondary_provider)));
+        grouped.push(group_entry(secondary, role));
     }
     let mut merged = p;
     merged.insert("groupedTransactions".into(), Value::Array(grouped));
     if let Some(pocket) = &secondary.pocket {
-        if text::is_blank(&json::opt_string(&merged, "pocketName")) {
+        if text::is_blank(&opt_text(&merged, "pocketName")) {
             merged.insert("pocketName".into(), Value::String(pocket.name.clone()));
         }
     }
     if let Some(card) = &secondary.card_last4 {
-        if text::is_blank(&json::opt_string(&merged, "cardLast4")) {
+        if text::is_blank(&opt_text(&merged, "cardLast4")) {
             merged.insert("cardLast4".into(), Value::String(card.clone()));
         }
     }
@@ -1141,54 +1129,18 @@ pub fn merge_grouped_transaction(
 }
 
 /// One source record inside a merged row's `groupedTransactions`.
-pub fn group_entry(tx: &Transaction, role: &str, provider: Option<Provider>) -> Value {
-    let provider = provider.unwrap_or(tx.provider);
-    let p = json::parse_object(&tx.raw_payload);
-    let s = |name: &str| p.as_ref().map(|p| json::opt_string(p, name));
-    let present = |value: Option<String>| value.filter(|v| v != "null" && !text::is_blank(v));
-    let subtitle = match (provider, s("shopName"), s("pickupLocation")) {
-        (Provider::Shopee, Some(shop), _) if !text::is_blank(&shop) => {
-            let items = p
-                .as_ref()
-                .and_then(|p| json::opt_array(p, "items"))
-                .map_or(0, Vec::len);
-            if items > 1 {
-                format!("{shop} ({items} items)")
-            } else {
-                shop
-            }
-        }
-        (Provider::Gojek, _, Some(pickup)) if !text::is_blank(&pickup) => {
-            format!("{pickup} to {}", s("dropoffLocation").unwrap_or_default())
-        }
-        _ => {
-            let card = present(tx.card_last4.clone().or_else(|| s("cardLast4")))
-                .map(|c| format!("Card {c}"));
-            let pocket = tx
-                .pocket
-                .as_ref()
-                .map(|p| p.name.clone())
-                .or_else(|| present(s("pocketName")));
-            let joined = [card, pocket]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" - ");
-            text::or_if_blank(joined, || tx.description.clone())
-        }
-    };
+pub fn group_entry(tx: &Transaction, role: &str) -> Value {
     let mut entry = Obj::new();
     let mut put = |name: &str, value: Value| {
         entry.insert(name.into(), value);
     };
-    put("provider", provider.name().into());
+    put("provider", tx.provider.name().into());
     put("role", role.into());
     put(
         "providerTransactionId",
         tx.provider_transaction_id.clone().into(),
     );
     put("description", tx.description.clone().into());
-    put("subtitle", subtitle.into());
     put("direction", tx.direction.name().into());
     put("amountMinor", tx.money.amount_minor.into());
     put("currencyCode", tx.money.currency.clone().into());

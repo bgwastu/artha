@@ -2,16 +2,10 @@ package net.wastu.artha.data.analysis
 
 import java.time.YearMonth
 import net.wastu.artha.core.model.TransactionType
-import net.wastu.artha.core.model.UnifiedTransaction
 
 data class CategorySpending(
     val category: String?,
     val amountMinor: Long,
-    val sharePercent: Float,
-    val previousMonthAmountMinor: Long,
-    val deltaPercent: Float?,
-    val deltaAmountMinor: Long,
-    val transactions: List<UnifiedTransaction>,
 )
 
 data class MonthSpendingAnalysis(
@@ -21,10 +15,7 @@ data class MonthSpendingAnalysis(
     val previousMonthTotalMinor: Long,
     val totalDeltaPercent: Float?,
     val categories: List<CategorySpending>,
-    val unsupportedCurrencyCount: Int = 0,
-    val localSummary: String = "",
 )
-
 
 /** Shown wherever a payment has no category; the data itself stays null. */
 const val UNCATEGORIZED_LABEL = "Uncategorized"

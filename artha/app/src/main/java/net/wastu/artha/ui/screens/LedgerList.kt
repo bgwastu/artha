@@ -38,7 +38,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -55,8 +54,6 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
@@ -75,6 +72,7 @@ internal fun TransactionList(
     resetKey: Any? = null,
     activeFilters: List<ActiveTransactionFilter> = emptyList(),
     onClearFilters: () -> Unit = {},
+    clearable: Boolean = activeFilters.isNotEmpty(),
     emptyTitle: String? = null,
     resultCount: Int? = null,
     isPopulating: Boolean = false,
@@ -94,20 +92,11 @@ internal fun TransactionList(
         }
     }
 
-    // Returning to this tab recomposes the list; reuse the last grouping instead of flashing a loader.
-    val groupedByDay by produceState(DayGroupCache.lookup(transactions).orEmpty(), transactions) {
-        value = DayGroupCache.lookup(transactions) ?: withContext(Dispatchers.Default) {
-            val zone = AccountingTime.zone
-            transactions
-                .groupBy { it.occurredAt.atZone(zone).toLocalDate() }
-                .map { (date, dailyTxs) -> DayGroup(date, dailyTxs) }
-        }.also { DayGroupCache.store(transactions, it) }
-    }
-
-    // Avoid measuring an empty list while groups load, which loses restored scroll position.
-    if (transactions.isNotEmpty() && groupedByDay.isEmpty()) {
-        LedgerFeedback(loading = true)
-        return
+    val groupedByDay = remember(transactions) {
+        val zone = AccountingTime.zone
+        transactions
+            .groupBy { it.occurredAt.atZone(zone).toLocalDate() }
+            .map { (date, dailyTxs) -> DayGroup(date, dailyTxs) }
     }
 
     LazyColumn(
@@ -118,8 +107,8 @@ internal fun TransactionList(
         if (periodSummary != null) {
             item(key = "period_summary") {
                 TotalsSummary(
-                    label = periodSummary.label,
-                    count = periodSummary.rows,
+                    header = listOf(periodSummary.label, "${periodSummary.rows} ${if (periodSummary.rows == 1) "payment" else "payments"}")
+                        .filter(String::isNotBlank).joinToString(", "),
                     incomeMinor = periodSummary.incomeMinor,
                     expenseMinor = periodSummary.totalMinor,
                     modifier = Modifier.padding(horizontal = 16.dp).padding(top = 8.dp),
@@ -143,7 +132,8 @@ internal fun TransactionList(
         }
         if (transactions.isEmpty()) {
             item(key = "empty") {
-                if (isPopulating) SyncingNotice() else EmptyLedger(emptyTitle, activeFilters.isNotEmpty(), onClearFilters)
+                if (isPopulating) SyncingNotice()
+                else EmptyLedger(emptyTitle, highlightQuery.isNotBlank(), onClearFilters.takeIf { clearable })
             }
         }
         groupedByDay.forEach { group ->
@@ -167,18 +157,6 @@ internal fun TransactionList(
     }
     openDay?.let { day ->
         groupedByDay.firstOrNull { it.date == day }?.let { DayTotalsSheet(it, activeRange, onFilterDates) { openDay = null } }
-    }
-}
-
-/** The most recent day grouping; equal lists share the same row instances, so the comparison is cheap. */
-private object DayGroupCache {
-    private var last: Pair<List<UnifiedTransaction>, List<DayGroup>>? = null
-
-    fun lookup(transactions: List<UnifiedTransaction>): List<DayGroup>? =
-        last?.takeIf { it.first == transactions }?.second
-
-    fun store(transactions: List<UnifiedTransaction>, groups: List<DayGroup>) {
-        last = transactions to groups
     }
 }
 
@@ -221,9 +199,10 @@ private fun SyncingNotice() {
     }
 }
 
-/** Nothing saved yet, or nothing matching the active filters (with a way to clear them). */
+/** Nothing saved yet, or nothing matching the search or filters (with a way to clear the filters). */
 @Composable
-private fun EmptyLedger(title: String?, filtered: Boolean, onClearFilters: () -> Unit) {
+private fun EmptyLedger(title: String?, searching: Boolean, onClearFilters: (() -> Unit)?) {
+    val filtered = searching || onClearFilters != null
     Column(
         modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp, horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -242,17 +221,17 @@ private fun EmptyLedger(title: String?, filtered: Boolean, onClearFilters: () ->
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (filtered) {
-                "Try adjusting or clearing your filters to see more results."
-            } else {
-                "Your transactions will appear here once your bank accounts and e-wallets sync."
+            text = when {
+                onClearFilters != null -> "Try adjusting or clearing your filters to see more results."
+                searching -> "Try a different search."
+                else -> "Your transactions will appear here once your bank accounts and e-wallets sync."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 16.dp),
         )
-        if (filtered) {
+        if (onClearFilters != null) {
             Spacer(Modifier.height(16.dp))
             FilledTonalButton(onClick = onClearFilters, shapes = ButtonDefaults.shapes()) { Text("Clear filters") }
         }
@@ -284,12 +263,10 @@ private fun DateGroupHeader(date: LocalDate, onClick: () -> Unit) {
 
 @Composable
 private fun TotalsSummary(
-    label: String,
-    count: Int,
     incomeMinor: Long,
     expenseMinor: Long,
     modifier: Modifier = Modifier,
-    showHeader: Boolean = true,
+    header: String? = null,
 ) {
     val net = incomeMinor - expenseMinor
     Surface(
@@ -298,8 +275,8 @@ private fun TotalsSummary(
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (showHeader) Text(
-                text = listOf(label, "$count ${if (count == 1) "payment" else "payments"}").filter(String::isNotBlank).joinToString(", "),
+            if (header != null) Text(
+                text = header,
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -345,19 +322,14 @@ private fun DayTotalsSheet(
     val dayStart = group.date.atStartOfDay(zone).toInstant().toEpochMilli()
     val month = YearMonth.from(group.date)
     val monthStart = month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
-    val monthEnd = month.atEndOfMonth().atStartOfDay(zone).toInstant().toEpochMilli()
+    // The current month ends today, like the "This month" preset.
+    val monthEnd = minOf(month.atEndOfMonth(), LocalDate.now(AccountingTime.clock)).atStartOfDay(zone).toInstant().toEpochMilli()
     val dayActive = activeRange == dayStart to dayStart
     val monthActive = activeRange == monthStart to monthEnd
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text(dayLabel(group.date), style = MaterialTheme.typography.titleLargeEmphasized, modifier = Modifier.semantics { heading() })
-            TotalsSummary(
-                label = group.date.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)),
-                count = group.transactions.size,
-                incomeMinor = incomeMinor,
-                expenseMinor = expenseMinor,
-                showHeader = false,
-            )
+            TotalsSummary(incomeMinor = incomeMinor, expenseMinor = expenseMinor)
             if (onFilterDates != null) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FilledTonalButton(

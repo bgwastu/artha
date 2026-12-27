@@ -20,16 +20,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.wastu.artha.ArthaApplication
-import net.wastu.artha.data.attention.AttentionAction
 import net.wastu.artha.data.attention.NeedsAttention
 import net.wastu.artha.ui.components.collectOrDefault
 
@@ -56,7 +52,7 @@ internal fun attentionSummary(items: List<NeedsAttention>): String? = when (item
 
 /** M3 Expressive card with clear hierarchy, distinct icon badge, and primary action. */
 @Composable
-internal fun AttentionCard(item: NeedsAttention, onAction: (AttentionAction) -> Unit) {
+internal fun AttentionCard(item: NeedsAttention, onAction: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -95,19 +91,16 @@ internal fun AttentionCard(item: NeedsAttention, onAction: (AttentionAction) -> 
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
-            val action = item.action
-            if (action != null && item.actionLabel != null) {
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = { onAction(action) },
-                    shape = MaterialTheme.shapes.small,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.error,
-                        contentColor = colors.onError,
-                    ),
-                ) {
-                    Text(item.actionLabel, fontWeight = FontWeight.SemiBold)
-                }
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onAction,
+                shape = MaterialTheme.shapes.small,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.error,
+                    contentColor = colors.onError,
+                ),
+            ) {
+                Text(item.actionLabel, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -115,6 +108,6 @@ internal fun AttentionCard(item: NeedsAttention, onAction: (AttentionAction) -> 
 
 /** Cards for every item in [items], in order. */
 @Composable
-internal fun AttentionCards(items: List<NeedsAttention>, onAction: (AttentionAction) -> Unit) {
+internal fun AttentionCards(items: List<NeedsAttention>, onAction: () -> Unit) {
     items.forEach { AttentionCard(it, onAction) }
 }

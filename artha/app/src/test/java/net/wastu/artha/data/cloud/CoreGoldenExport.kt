@@ -11,6 +11,7 @@ import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Money
 import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMoney
 import net.wastu.artha.data.analysis.AiRecord
 import net.wastu.artha.data.analysis.AnalysisSnapshot
 import net.wastu.artha.data.analysis.AnalysisStore
@@ -18,7 +19,6 @@ import net.wastu.artha.data.analysis.SpendingProjector
 import net.wastu.artha.data.analysis.TestPrefs
 import net.wastu.artha.data.demo.DemoLedger
 import net.wastu.artha.data.ledger.TransactionEntity
-import net.wastu.artha.ui.formatMoney
 import net.wastu.artha.ui.formatTime
 import net.wastu.artha.ui.paymentRowAmount
 import net.wastu.artha.ui.screens.buildMonthGroups

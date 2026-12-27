@@ -52,6 +52,12 @@ class DeviceLinkTest {
         for (code in listOf("https://example.com", "artha://link?h=a.dev&i=short&k=AAAA&n=x", "artha://link?h=&i=AAAAAAAAAAAAAAAAAAAAAA&k=AAAA")) {
             assertThrows(code, SyncException::class.java) { ScannedCode.parse(code) }
         }
+        // Padding and signed hex escapes are not what a device shows.
+        val valid = LinkOffer.create("a.dev", "Phone 😀").code
+        for (code in listOf(valid.replace(Regex("&i=[^&]+"), "&i=AAAAAAAAAAAAAAAAAAAA=="), valid.replace("&n=", "&n=%+A"), valid.replace("&n=", "&n=%-1"))) {
+            assertThrows(code, SyncException::class.java) { ScannedCode.parse(code) }
+        }
+        assertEquals("Phone 😀", ScannedCode.parse(valid.replace("%F0%9F%98%80", "😀")).name)
         // A point that is not on the curve.
         val offCurve = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(byteArrayOf(4) + ByteArray(64) { 1 })
         assertEquals(null, publicKey(offCurve))

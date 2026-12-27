@@ -65,6 +65,48 @@ export function marked(text, query) {
 
 export const tags = (record) => record.tags.map(({ kind, label }) => el("span", { class: `tag ${kind.toLowerCase()}` }, label));
 
+/** What a screen shows before the first load: a spinner, or that it failed and a way to try again. */
+export function loading(what, failed, retry, detail) {
+  if (failed) return el("div", { class: "feedback" }, el("h2", {}, `Couldn't load ${what}`), button("tonal", null, retry, "Retry"));
+  return el("div", { class: "feedback", role: "status" }, icon("sync", "big spinning"), el("h2", {}, `Loading ${what}`), detail && el("p", {}, detail));
+}
+
+/** Draws a screen again. Redrawing, or switching a button off while saving, drops the keyboard focus; this puts it back. */
+export function redraw(root, view, parts) {
+  const focused = document.activeElement?.dataset.focus ?? view.focus;
+  root.replaceChildren(...parts.filter(Boolean));
+  if (!view.busy && focused && document.activeElement === document.body) {
+    root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    view.focus = null;
+  } else view.focus = focused;
+}
+
+/** A control that `redraw` can give the focus back to. */
+export function focusable(node, focus, disabled) {
+  node.dataset.focus = focus;
+  if (disabled) node.disabled = true;
+  return node;
+}
+
+/** Why the last save failed, if it did. */
+export const saveProblem = (message) => message && el("p", { class: "review error", role: "alert" }, message);
+
+/** Saves with `view.busy` set. Returns false, and leaves the reason in `view.problem`, if it fails. */
+export async function saving(view, update, change) {
+  Object.assign(view, { busy: true, problem: "" });
+  update();
+  try {
+    await change();
+    return true;
+  } catch (error) {
+    view.problem = `Couldn’t save. ${error.message}`;
+    return false;
+  } finally {
+    view.busy = false;
+    update();
+  }
+}
+
 /** A modal bottom sheet (a centred dialog on wide screens). Removed from the page once closed. */
 export function sheet(label, onClose) {
   const body = el("div", { class: "sheet-body" });

@@ -174,8 +174,10 @@ private fun JagoPinDialog(
         notice = null
         scope.launch {
             // Bank Jago's answer to the PIN is known within seconds; its cache refresh carries on in the background.
-            val sync = app.syncInBackground(Provider.JAGO, force = true, interactive = true)
-            val answer = async { app.providerPreferences.jagoPinCheck.first { it.status != JagoPinStatus.UNVERIFIED } }
+            val sync = app.syncInBackground(Provider.JAGO, interactive = true)
+            val answer = async {
+                app.providerPreferences.jagoPinCheck.first { it.status == JagoPinStatus.VERIFIED || it.status == JagoPinStatus.WRONG }
+            }
             sync.invokeOnCompletion { answer.cancel() }
             runCatching { answer.await() }
             checking = false

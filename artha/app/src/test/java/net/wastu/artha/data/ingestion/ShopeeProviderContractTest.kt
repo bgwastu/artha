@@ -25,6 +25,12 @@ class ShopeeProviderContractTest {
         assertEquals("Rp6250", item.getString("price"))
         assertEquals(2, item.getInt("qty"))
     }
+    @Test fun digitalJsonNullFieldsNeverBecomeTheWordNull() {
+        val order = JSONObject("""{"order_id":"101","final_price":10000000000,"payment_time":1700000000,"item_name":null,"product_name":null,"title":null,"channel_name":null}""")
+        val payment = ShopeeProviderParser.digitalProduct(order)!!
+        assertEquals("Shopee Digital Purchase", payment.transaction.description)
+        assertFalse(JSONObject(payment.transaction.rawPayload).has("sourcePaymentMethod"))
+    }
     @Test fun digitalDetailUsesErrCodeEnvelope() {
         val response = JSONObject("""{"err_code":0,"data":{"order":{"order_id":"101","item_name":"Example","final_price":10000000000,"payment_time":1700000000}}}""")
         assertEquals("101", ShopeeProviderParser.digitalDetail(response).getString("order_id"))
@@ -381,21 +387,15 @@ class ShopeeProviderContractTest {
         assertFalse(isRecoverableShopeeAccessChallengePartial(
             "Incomplete import: 2 issues. Shopee access challenge (HTTP 403). Food list page limit reached",
         ))
+        assertFalse(isRecoverableShopeeAccessChallengePartial(
+            "Incomplete import: 11 issues. Shopee access challenge (HTTP 403). Food list page limit reached",
+        ))
     }
 
-    @Test fun foodListAccessChallengeIsNotCountedWhenSearchRecoversOrders() {
-        val challenge = ProviderReadException(
-            AccountStatus.ERROR,
-            "Shopee access challenge (HTTP 403). Open Shopee to check access; readable history will be retained.",
-        )
-        assertTrue(isShopeeFoodAccessChallenge(challenge))
-        assertFalse(isShopeeFoodAccessChallenge(ProviderReadException(AccountStatus.ERROR, "Shopee marketplace blocked (HTTP 403)")))
-        val payment = ShopeeProviderParser.food(foodOrder(), foodDetail(foodOrder()))!!.transaction
-        val rows = ImportRows()
-        rows.transactions += payment
-        // List endpoint challenge is ignored when food rows were recovered elsewhere.
-        rows.finish()
-        assertEquals(1, rows.transactions.size)
+    @Test fun onlyShopeeAccessChallengesAreSuppressed() {
+        fun error(message: String) = ProviderReadException(AccountStatus.ERROR, message)
+        assertTrue(isShopeeAccessChallenge(error("Shopee access challenge (HTTP 403). Open Shopee to check access; readable history will be retained.")))
+        assertFalse(isShopeeAccessChallenge(error("Shopee access blocked (HTTP 403). Open Shopee to check access; readable history will be retained.")))
     }
 
     @Test fun sourceAuthAndSchemaFailuresRemainTypedAndValidRowsSurvive() {

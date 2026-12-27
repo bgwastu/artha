@@ -87,10 +87,13 @@ fun AiScreen(
     val snapshot by viewModel.analysisSnapshot.collectAsStateWithLifecycle()
 
     val saved = snapshot.aiConfig
-    val baseUrl = remember(saved.baseUrl) { TextFieldState(saved.baseUrl) }
-    val apiKey = remember(saved.apiKey) { TextFieldState(saved.apiKey) }
-    val model = remember(saved.model) { TextFieldState(saved.model) }
     var providerId by rememberSaveable(saved.baseUrl) { mutableStateOf(AiProviders.selectionFor(saved)) }
+    val baseUrl = rememberSaveable(saved.baseUrl, saver = TextFieldState.Saver) { TextFieldState(saved.baseUrl) }
+    // The key stays out of saved state: after a recreation it returns only if it was saved for this provider.
+    val apiKey = remember(saved.apiKey) {
+        TextFieldState(AiProviders.draftFor(AiProviders.presets.firstOrNull { it.id == providerId }, saved).apiKey)
+    }
+    val model = rememberSaveable(saved.model, saver = TextFieldState.Saver) { TextFieldState(saved.model) }
     var context by rememberSaveable(snapshot.knowledge) { mutableStateOf(snapshot.knowledge.orEmpty()) }
     var saving by remember { mutableStateOf(false) }
     var contextOpen by rememberSaveable { mutableStateOf(false) }

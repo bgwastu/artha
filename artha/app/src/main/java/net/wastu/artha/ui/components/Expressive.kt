@@ -79,16 +79,7 @@ fun ShapeBadge(
 }
 
 /** Where a row sits in an Expressive grouped list: outer corners are large, joins between rows are small. */
-enum class Segment { Single, First, Middle, Last;
-    companion object {
-        fun of(index: Int, count: Int): Segment = when {
-            count <= 1 -> Single
-            index == 0 -> First
-            index == count - 1 -> Last
-            else -> Middle
-        }
-    }
-}
+enum class Segment { Single, First, Middle, Last }
 
 private val OuterCorner = 20.dp
 private val InnerCorner = 4.dp

@@ -1,22 +1,20 @@
 package net.wastu.artha.ui.screens
 
-import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.setValue
 import java.time.Instant
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import net.wastu.artha.core.model.AccountingTime
-import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.Money
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.TransactionClassifier
 import net.wastu.artha.core.model.UnifiedTransaction
-import net.wastu.artha.ui.formatMoney
+import net.wastu.artha.core.model.formatMoney
+import net.wastu.artha.data.ingestion.optText
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 enum class PaymentMethod(val label: String) {
     QRIS("QRIS"),
@@ -24,45 +22,49 @@ enum class PaymentMethod(val label: String) {
     CARD("Card");
 
     fun matches(transaction: UnifiedTransaction): Boolean {
-        val payload = runCatching { JSONObject(transaction.rawPayload) }.getOrNull()
+        // Parsed only when the row's own fields don't already answer.
+        val payload by lazy { runCatching { JSONObject(transaction.rawPayload) }.getOrNull() }
         return when (this) {
-            QRIS -> transaction.isQris ||
-                payload?.optBoolean("isQris") == true ||
-                payload?.optString("f1").equals("QRD01", ignoreCase = true) ||
-                payload?.optString("code").equals("QRD01", ignoreCase = true) ||
-                payload?.optString("paymentMethod").equals("QRIS", ignoreCase = true) ||
-                transaction.description.startsWith("QRIS", ignoreCase = true)
+            QRIS -> transaction.isQris || transaction.description.startsWith("QRIS", ignoreCase = true) || payload?.let { p ->
+                p.optBoolean("isQris") ||
+                    p.optString("paymentMethod").equals("QRIS", ignoreCase = true) ||
+                    p.optString("code").equals("QRD01", ignoreCase = true) ||
+                    p.optJSONObject("fields")?.optString("f1").equals("QRD01", ignoreCase = true)
+            } == true
 
-            TRANSFER -> payload?.optBoolean("isPocketTransfer") == true ||
-                payload?.optBoolean("isWalletFunding") == true ||
-                payload?.optBoolean("isOwnTransfer") == true ||
-                payload?.optString("paymentMethod") in setOf("Transfer", "Top Up", "Pocket", "Savings") ||
-                payload?.optString("code") in TransactionClassifier.INTERNAL_TRANSFER_CODES ||
-                payload?.optString("code") in TransactionClassifier.WALLET_FUNDING_CODES ||
-                payload?.optString("code") in setOf("OTD10", "TFD70", "TFC51", "WTD01", "WTC01") ||
-                transaction.description.startsWith("Pocket Transfer:", ignoreCase = true) ||
-                transaction.description.startsWith("Transfer ", ignoreCase = true) ||
-                transaction.description.startsWith("Top up", ignoreCase = true) ||
-                transaction.description.startsWith("Topup", ignoreCase = true)
+            TRANSFER -> TRANSFER_PREFIXES.any { transaction.description.startsWith(it, ignoreCase = true) } || payload?.let { p ->
+                TRANSFER_FLAGS.any(p::optBoolean) ||
+                    p.optString("paymentMethod") in TRANSFER_METHODS ||
+                    p.optString("code") in TRANSFER_CODES
+            } == true
 
-            CARD -> transaction.cardLast4 != null ||
-                payload?.optString("cardLast4")?.isNotBlank() == true ||
-                payload?.optString("cardMask")?.isNotBlank() == true ||
-                payload?.optString("paymentMethod") in setOf("Visa Debit", "Credit Card", "Card") ||
-                payload?.optString("code") in setOf("PSD02", "PSD02-R")
+            CARD -> transaction.cardLast4 != null || payload?.let { p ->
+                p.optText("cardLast4").isNotBlank() ||
+                    p.optText("cardMask").isNotBlank() ||
+                    p.optString("paymentMethod") in CARD_METHODS ||
+                    p.optString("code") in CARD_CODES
+            } == true
         }
+    }
+
+    private companion object {
+        val TRANSFER_PREFIXES = listOf("Pocket Transfer:", "Transfer ", "Top up", "Topup")
+        val TRANSFER_FLAGS = listOf("isPocketTransfer", "isWalletFunding", "isOwnTransfer")
+        val TRANSFER_METHODS = setOf("Transfer", "Top Up", "Pocket", "Savings")
+        val TRANSFER_CODES = TransactionClassifier.INTERNAL_TRANSFER_CODES + TransactionClassifier.WALLET_FUNDING_CODES +
+            setOf("OTD10", "TFD70", "TFC51", "WTD01", "WTC01")
+        val CARD_METHODS = setOf("Visa Debit", "Credit Card", "Card")
+        val CARD_CODES = setOf("PSD02", "PSD02-R")
     }
 }
 
 data class TransactionFilters(
     val provider: Provider? = null,
-    val direction: Direction? = null,
     val type: PaymentMethod? = null,
 ) {
     fun matches(transaction: UnifiedTransaction): Boolean =
         transaction.isConfirmed &&
         (provider == null || transaction.provider == provider) &&
-        (direction == null || transaction.direction == direction) &&
         (type == null || type.matches(transaction))
 }
 
@@ -80,24 +82,18 @@ internal fun transactionSearchScope(
 }
 
 val TransactionFiltersSaver = listSaver<TransactionFilters, String>(
-    save = { listOf(it.provider?.name.orEmpty(), it.direction?.name.orEmpty(), it.type?.name.orEmpty()) },
+    save = { listOf(it.provider?.name.orEmpty(), it.type?.name.orEmpty()) },
     restore = { list ->
         TransactionFilters(
-            provider = list.getOrNull(0)?.takeIf(String::isNotBlank)?.let { name ->
-                runCatching { Provider.valueOf(name) }.getOrNull()
-            },
-            direction = list.getOrNull(1)?.takeIf(String::isNotBlank)?.let { name ->
-                runCatching { Direction.valueOf(name) }.getOrNull()
-            },
-            type = list.getOrNull(2)?.takeIf(String::isNotBlank)?.let { name ->
-                PaymentMethod.entries.firstOrNull { it.name == name }
-            },
+            provider = Provider.entries.firstOrNull { it.name == list.getOrNull(0) },
+            type = PaymentMethod.entries.firstOrNull { it.name == list.getOrNull(1) },
         )
     },
 )
 
 enum class TransactionPeriod(val label: String) {
     ALL("All time"), THIS_MONTH("This month"), LAST_MONTH("Last month"), LAST_30_DAYS("Last 30 days"), CUSTOM("Custom dates");
+
     fun range(today: LocalDate): Pair<Long?, Long?>? {
         val days = when (this) {
             ALL, CUSTOM -> return null
@@ -107,6 +103,12 @@ enum class TransactionPeriod(val label: String) {
         }
         return days.first.atStartOfDay(AccountingTime.zone).toInstant().toEpochMilli() to
             days.second.atStartOfDay(AccountingTime.zone).toInstant().toEpochMilli()
+    }
+
+    companion object {
+        /** The preset a saved date range matches, [ALL] without one, else [CUSTOM]. */
+        fun of(range: Pair<Long?, Long?>?, today: LocalDate): TransactionPeriod =
+            if (range == null) ALL else entries.firstOrNull { it.range(today) == range } ?: CUSTOM
     }
 }
 
@@ -128,7 +130,6 @@ internal data class PeriodSummary(
     val incomeMinor: Long = 0L,
     val incomeCount: Int = 0,
 ) {
-    val netMinor: Long get() = incomeMinor - totalMinor
     val rows: Int get() = count + incomeCount
 }
 
@@ -139,30 +140,28 @@ internal fun formatNetTotal(netMinor: Long): String = when {
     else -> "Rp0"
 }
 
+/** Totals for [rows], labelled with the date range when there is one, else [fallbackLabel]. */
 internal fun periodSummary(
     rows: List<UnifiedTransaction>,
     range: Pair<Long?, Long?>?,
     today: LocalDate,
-    category: String? = null,
+    fallbackLabel: String = "",
 ): PeriodSummary {
     val spending = rows.filter(UnifiedTransaction::isExpense)
-    val totalMinor = spending.sumOf { it.money.amountMinor }
-    val count = spending.size
     val income = rows.filter(UnifiedTransaction::isIncome)
-    val label = when {
-        range != null -> periodLabel(range, today)
-        category != null -> category
-        else -> ""
-    }
-    return PeriodSummary(totalMinor, count, label, income.sumOf { it.money.amountMinor }, income.size)
+    return PeriodSummary(
+        totalMinor = spending.sumOf { it.money.amountMinor },
+        count = spending.size,
+        label = range?.let { periodLabel(it, today) } ?: fallbackLabel,
+        incomeMinor = income.sumOf { it.money.amountMinor },
+        incomeCount = income.size,
+    )
 }
 
 /** Preset name when the range matches one ("This month"), otherwise the dates. Used by the summary and the chip. */
-internal fun periodLabel(range: Pair<Long?, Long?>, today: LocalDate): String = when (range) {
-    TransactionPeriod.THIS_MONTH.range(today) -> TransactionPeriod.THIS_MONTH.label
-    TransactionPeriod.LAST_MONTH.range(today) -> TransactionPeriod.LAST_MONTH.label
-    TransactionPeriod.LAST_30_DAYS.range(today) -> TransactionPeriod.LAST_30_DAYS.label
-    else -> rangeLabel(range)
+internal fun periodLabel(range: Pair<Long?, Long?>, today: LocalDate): String {
+    val period = TransactionPeriod.of(range, today)
+    return if (period == TransactionPeriod.CUSTOM) rangeLabel(range) else period.label
 }
 
 internal data class DayGroup(val date: LocalDate, val transactions: List<UnifiedTransaction>)
@@ -176,16 +175,31 @@ internal fun dayLabel(date: LocalDate): String {
     }
 }
 
+/** Parser bookkeeping that would match every row from a source, or put internal codes on screen. */
+private val INTERNAL_PAYLOAD_KEYS = setOf(
+    "origin", "provider", "code", "pocketId", "role", "direction", "currencyCode", "paymentEvidence", "paymentStatus",
+    "paymentDirection", "timestampKind", "timePrecision", "refundState", "orderMatchEvidence", "sourceTxType",
+    "sourceCoreTxType", "sourceListType", "sourceChargeSource", "f1", "f22",
+)
+
 // Traverse JSON values so nested notes, counterpart names and item names are searchable.
 internal fun payloadTextValues(rawPayload: String): List<String> = runCatching {
     buildList {
         fun collect(value: Any?) {
             when (value) {
-                is JSONObject -> value.keys().forEach { key -> collect(value.opt(key)) }
+                is JSONObject -> value.keys().forEach { key ->
+                    val child = value.opt(key)
+                    when {
+                        key in INTERNAL_PAYLOAD_KEYS -> Unit
+                        // Grouped records keep each source's payload as a JSON string.
+                        key == "rawPayload" && child is String -> runCatching { collect(JSONTokener(child).nextValue()) }
+                        else -> collect(child)
+                    }
+                }
                 is JSONArray -> for (i in 0 until value.length()) collect(value.opt(i))
                 is String -> if (value.isNotBlank()) add(value)
             }
         }
-        collect(org.json.JSONTokener(rawPayload).nextValue())
+        collect(JSONTokener(rawPayload).nextValue())
     }
 }.getOrElse { listOf(rawPayload) }

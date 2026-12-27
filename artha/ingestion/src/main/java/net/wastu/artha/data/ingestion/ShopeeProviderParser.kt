@@ -131,17 +131,17 @@ object ShopeeProviderParser {
         val items = marketplaceItems(cards)
         val cancelled = labelTime(times, "label_odp_cancelled_time") != null
         val returned = integer(detail, "list_type") == 7L
+        val money = money(paid)
+        val occurredAt = seconds(paymentTime)
         val raw = receipt("shopee-order-api", "Shopee", shop, items)
             .put("orderId", orderId)
             .put("sourceListType", detail.get("list_type"))
             .put("timestampKind", "payment")
             .put("sourcePaymentTime", paymentTime)
             .put("sourceAmountPaid", paid)
-            .put("grossPaidAmountMinor", money(paid).amountMinor)
+            .put("grossPaidAmountMinor", money.amountMinor)
             .put("paymentDetailVerified", true)
-            .put("paymentEvidence", "settled-order-payment").put("paymentStatus", "COMPLETED")
-            .put("paymentDirection", "DEBIT").put("paymentAmountMinor", money(paid).amountMinor)
-            .put("paymentCurrency", "IDR").put("paymentTimestamp", seconds(paymentTime).toString())
+            .putPaymentEvidence("settled-order-payment", Direction.DEBIT, money, occurredAt)
             .put("cancelled", cancelled)
             .put("refundState", if (cancelled || returned) "unresolved" else "not_observed")
         detail.optJSONObject("status")?.optJSONObject("status_label")?.let {
@@ -152,7 +152,7 @@ object ShopeeProviderParser {
         }
         return Payment(UnifiedTransaction(
             provider = Provider.SHOPEE, providerTransactionId = "shopee:$orderId",
-            direction = Direction.DEBIT, money = money(paid), occurredAt = seconds(paymentTime),
+            direction = Direction.DEBIT, money = money, occurredAt = occurredAt,
             description = summary(shop, items, "Shopee Order"), rawPayload = raw.toString(),
             // Actual paid amount and payment event are financial evidence; grouping is internal.
             isConfirmed = true,
@@ -212,10 +212,10 @@ object ShopeeProviderParser {
             .put("sourceReturned", returned).put("sourceAfterSales", afterSales)
             .put("sourceRefundAmount", refundAmount)
             .put("refundState", if (refundExpected) "unresolved" else "not_observed")
+        val money = money(paid)
+        val occurredAt = milliseconds(paymentTime)
         if (detail != null) {
-            raw.put("paymentEvidence", "settled-order-payment").put("paymentStatus", "COMPLETED")
-                .put("paymentDirection", "DEBIT").put("paymentAmountMinor", money(paid).amountMinor)
-                .put("paymentCurrency", "IDR").put("paymentTimestamp", milliseconds(paymentTime).toString())
+            raw.putPaymentEvidence("settled-order-payment", Direction.DEBIT, money, occurredAt)
             paidPayment?.let { payment ->
                 runCatching { JSONObject(string(payment, "channel_option")) }.getOrNull()?.let { option ->
                     string(option, "channel_name").takeIf(String::isNotBlank)?.let { raw.put("sourcePaymentMethod", it) }
@@ -227,7 +227,7 @@ object ShopeeProviderParser {
             ?.takeIf(String::isNotBlank)?.let { raw.put("dropoffLocation", it) }
         return Payment(UnifiedTransaction(
             provider = Provider.SHOPEE, providerTransactionId = "shopee:$id", direction = Direction.DEBIT,
-            money = money(paid), occurredAt = milliseconds(paymentTime),
+            money = money, occurredAt = occurredAt,
             description = summary(shop, items, "ShopeeFood Order"), rawPayload = raw.toString(),
             cardLast4 = cardLast4, isConfirmed = detail != null,
         ), refundExpected)
@@ -245,6 +245,8 @@ object ShopeeProviderParser {
         val refundId = string(refund, "refund_id").also(::validId)
         val amount = integer(refund, "refund_amount")
         val time = integer(refund, "refund_time")
+        val money = money(amount)
+        val occurredAt = milliseconds(time)
         val raw = receipt("shopee-refund-api", "ShopeeFood", string(chargePayload, "shopName"), JSONArray())
             .put("orderId", orderId).put("refundId", refundId)
             .put("originalChargeId", charge.providerTransactionId).put("verifiedRefund", true)
@@ -252,61 +254,55 @@ object ShopeeProviderParser {
             .put("sourceRefundAmount", amount).put("sourceRefundTime", time)
             .put("sourceCurrency", "IDR").put("timestampKind", "refund")
             .put("grossPaidAmountMinor", charge.money.amountMinor)
-            .put("paymentEvidence", "settled-provider-refund").put("paymentStatus", "COMPLETED")
-            .put("paymentDirection", "CREDIT").put("paymentAmountMinor", money(amount).amountMinor)
-            .put("paymentCurrency", "IDR").put("paymentTimestamp", milliseconds(time).toString())
+            .putPaymentEvidence("settled-provider-refund", Direction.CREDIT, money, occurredAt)
         return UnifiedTransaction(
             provider = Provider.SHOPEE, providerTransactionId = "shopee:refund:$refundId",
-            direction = Direction.CREDIT, money = money(amount), occurredAt = milliseconds(time),
+            direction = Direction.CREDIT, money = money, occurredAt = occurredAt,
             description = "ShopeeFood Refund", rawPayload = raw.toString(),
             isReversal = true, isConfirmed = true,
         )
     }
-    fun digitalProduct(order: JSONObject, detail: JSONObject? = null): Payment? {
-        val id = (order.optString("order_id").ifBlank { order.optString("orderId") }).also(::validId)
-        val source = detail ?: order
-        val rawAmount = long(source.opt("final_price"))
-            ?: long(source.opt("total_amount"))
-            ?: long(source.opt("amount"))
-            ?: long(source.opt("final_amount"))
+    fun digitalProduct(order: JSONObject): Payment? {
+        val id = order.optText("order_id").ifBlank { order.optText("orderId") }.also(::validId)
+        val rawAmount = long(order.opt("final_price"))
+            ?: long(order.opt("total_amount"))
+            ?: long(order.opt("amount"))
+            ?: long(order.opt("final_amount"))
             ?: return null
         if (rawAmount <= 0L) return null
-        val time = long(source.opt("payment_time"))?.takeIf { it > 0 }
-            ?: long(source.opt("paid_time"))?.takeIf { it > 0 }
-            ?: long(source.opt("create_time"))?.takeIf { it > 0 }
+        val time = long(order.opt("payment_time"))?.takeIf { it > 0 }
+            ?: long(order.opt("paid_time"))?.takeIf { it > 0 }
+            ?: long(order.opt("create_time"))?.takeIf { it > 0 }
             ?: return null
-        val name = digitalDescription(source)
-        val cancelled = long(source.opt("cancel_time"))?.let { it > 0 } == true ||
-            source.optBoolean("cancelled", false)
+        val name = digitalDescription(order)
+        val cancelled = long(order.opt("cancel_time"))?.let { it > 0 } == true ||
+            order.optBoolean("cancelled", false)
         val items = JSONArray().put(JSONObject().put("name", name).put("price", "Rp${BigDecimal.valueOf(rawAmount, 5).stripTrailingZeros().toPlainString()}"))
-        val channel = source.optString("channel_name")
+        val channel = order.optText("channel_name")
+        val money = money(rawAmount)
+        val occurredAt = seconds(time)
         val raw = receipt("shopee-digital-api", "Shopee Digital", name, items)
             .put("orderId", id)
             .put("sourceAmountPaid", rawAmount)
             .put("sourcePaidTime", time)
-            .put("grossPaidAmountMinor", money(rawAmount).amountMinor)
-            .put("paymentDetailVerified", detail != null || source.optString("item_name").isNotBlank())
-            .put("paymentEvidence", "settled-order-payment")
-            .put("paymentStatus", "COMPLETED")
-            .put("paymentDirection", "DEBIT")
-            .put("paymentAmountMinor", money(rawAmount).amountMinor)
-            .put("paymentCurrency", "IDR")
-            .put("paymentTimestamp", seconds(time).toString())
+            .put("grossPaidAmountMinor", money.amountMinor)
+            .put("paymentDetailVerified", order.optText("item_name").isNotBlank())
+            .putPaymentEvidence("settled-order-payment", Direction.DEBIT, money, occurredAt)
             .put("cancelled", cancelled)
             .put("refundState", if (cancelled) "unresolved" else "not_observed")
             .also { payload ->
                 if (channel.isNotBlank()) payload.put("sourcePaymentMethod", channel)
-                source.optJSONObject("bill_info")?.optJSONObject("details")?.let { bill ->
-                    bill.optString("vehiclecategory").takeIf { it.isNotBlank() }?.let { payload.put("vehicleCategory", it) }
-                    bill.optString("vehiclemodel").takeIf { it.isNotBlank() }?.let { payload.put("vehicleModel", it) }
+                order.optJSONObject("bill_info")?.optJSONObject("details")?.let { bill ->
+                    bill.optText("vehiclecategory").takeIf { it.isNotBlank() }?.let { payload.put("vehicleCategory", it) }
+                    bill.optText("vehiclemodel").takeIf { it.isNotBlank() }?.let { payload.put("vehicleModel", it) }
                 }
             }
         return Payment(UnifiedTransaction(
             provider = Provider.SHOPEE,
             providerTransactionId = "shopee:digital:$id",
             direction = Direction.DEBIT,
-            money = money(rawAmount),
-            occurredAt = seconds(time),
+            money = money,
+            occurredAt = occurredAt,
             description = name,
             rawPayload = raw.toString(),
             isConfirmed = true,
@@ -348,6 +344,12 @@ object ShopeeProviderParser {
         }
     }
 
+    /** The settled-payment facts every Shopee row records, taken from the row's own amount and time. */
+    private fun JSONObject.putPaymentEvidence(evidence: String, direction: Direction, money: Money, occurredAt: Instant): JSONObject =
+        put("paymentEvidence", evidence).put("paymentStatus", "COMPLETED").put("paymentDirection", direction.name)
+            .put("paymentAmountMinor", money.amountMinor).put("paymentCurrency", money.currencyCode)
+            .put("paymentTimestamp", occurredAt.toString())
+
     private fun receipt(origin: String, method: String, shop: String, items: JSONArray): JSONObject = JSONObject()
         .put("origin", origin).put("provider", Provider.SHOPEE.name).put("paymentMethod", method)
         .put("shopName", shop).put("counterpart", shop.ifBlank { method }).put("items", items)
@@ -387,15 +389,15 @@ object ShopeeProviderParser {
         return Instant.ofEpochMilli(value)
     }
     fun digitalDescription(order: JSONObject): String {
-        val title = order.optString("item_name")
-            .ifBlank { order.optString("product_name") }
-            .ifBlank { order.optString("title") }
+        val title = order.optText("item_name")
+            .ifBlank { order.optText("product_name") }
+            .ifBlank { order.optText("title") }
             .ifBlank { "Shopee Digital Purchase" }
         val details = order.optJSONObject("bill_info")?.optJSONObject("details")
         val vehicle = details?.let {
             listOfNotNull(
-                it.optString("vehiclecategory").takeIf(String::isNotBlank),
-                it.optString("vehiclemodel").takeIf(String::isNotBlank),
+                it.optText("vehiclecategory").takeIf(String::isNotBlank),
+                it.optText("vehiclemodel").takeIf(String::isNotBlank),
             ).joinToString(" ")
         }?.takeIf(String::isNotBlank)
         return if (vehicle != null) "$title - $vehicle" else title

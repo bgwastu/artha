@@ -10,20 +10,20 @@ import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.TransactionClassifier
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.data.ingestion.optText
 import org.json.JSONArray
 import org.json.JSONObject
 
 object LedgerReconciler {
 
-    private data class AmountKey(val currency: String, val amount: Long, val provider: Provider, val direction: Direction)
     private data class Evidence(val tx: UnifiedTransaction, val payload: JSONObject) {
-        val code = payload.optString("code").ifBlank { payload.optJSONObject("fields")?.optString("f1").orEmpty() }
-        val reference = payload.optString("originalChargeId").ifBlank { payload.optString("paymentReference") }
-        val order = payload.optString("orderNumber").ifBlank { payload.optString("orderId") }.ifBlank { payload.optString("order_id") }
-        val origin = payload.optString("origin")
-        val merchant = payload.optString("counterpart").ifBlank { tx.description }.trim().lowercase(Locale.ROOT)
+        val code = payload.optText("code").ifBlank { payload.optJSONObject("fields")?.optText("f1").orEmpty() }
+        val reference = payload.optText("originalChargeId").ifBlank { payload.optText("paymentReference") }
+        val order = payload.optText("orderNumber").ifBlank { payload.optText("orderId") }.ifBlank { payload.optText("order_id") }
+        val origin = payload.optText("origin")
+        val merchant = payload.optText("counterpart").ifBlank { tx.description }.trim().lowercase(Locale.ROOT)
         val internal = code !in TransactionClassifier.INTEREST_CODES &&
-            (code in setOf("SAD01", "SAD02", "SAC01", "SAC02", "TDD02", "TDC02", "TDC03", "TDC08", "TDC12") ||
+            (code in TransactionClassifier.INTERNAL_TRANSFER_CODES ||
                 payload.optJSONObject("fields")?.optString("f22") == "INTERNAL")
         val refund = tx.isReversal || payload.optBoolean("verifiedRefund") || payload.optString("serviceTier").endsWith("REFUND") || code.endsWith("-R", true) || code == "GPC02" ||
             tx.description.contains("refund", true) || tx.description.contains("reversal", true)
@@ -47,20 +47,12 @@ object LedgerReconciler {
         private val savedShopeePayment = tx.provider == Provider.SHOPEE && tx.direction == Direction.DEBIT &&
             origin in setOf("shopee-order-api", "shopeefood-order-api", "shopee-digital-api") &&
             payload.optBoolean("paymentDetailVerified") && tx.money.currencyCode == "IDR" && runCatching {
+                fun number(key: String) = payload.get(key).toString().toBigDecimal().longValueExact()
                 val paid = payload.get("sourceAmountPaid").toString().toBigDecimal().divide(BigDecimal(1000)).longValueExact()
-                paid == tx.money.amountMinor && when (origin) {
-                    "shopee-order-api" -> {
-                        val time = payload.get("sourcePaymentTime").toString().toBigDecimal().longValueExact()
-                        Instant.ofEpochSecond(time) == tx.occurredAt
-                    }
-                    "shopee-digital-api" -> {
-                        val time = payload.get("sourcePaidTime").toString().toBigDecimal().longValueExact()
-                        Instant.ofEpochSecond(time) == tx.occurredAt
-                    }
-                    else -> {
-                        val time = payload.get("sourcePaymentTime").toString().toBigDecimal().longValueExact()
-                        Instant.ofEpochMilli(time) == tx.occurredAt
-                    }
+                paid == tx.money.amountMinor && tx.occurredAt == when (origin) {
+                    "shopee-digital-api" -> Instant.ofEpochSecond(number("sourcePaidTime"))
+                    "shopeefood-order-api" -> Instant.ofEpochMilli(number("sourcePaymentTime"))
+                    else -> Instant.ofEpochSecond(number("sourcePaymentTime"))
                 }
             }.getOrDefault(false)
         val confirmed = tx.provider == Provider.JAGO || savedShopeePayment ||
@@ -72,7 +64,7 @@ object LedgerReconciler {
             (settled && payload.optString("paymentEvidence") == "settled-charge-history" || legacyGrabCharge && tx.direction == Direction.DEBIT)
         val funding = payload.optBoolean("isWalletFunding") || payload.optBoolean("isPocketTransfer") || internal ||
             (tx.provider == Provider.JAGO && (
-                code in setOf("WTD02", "WTD03", "WTD06", "WTD-AJ-EWALLET") ||
+                code in TransactionClassifier.WALLET_FUNDING_CODES ||
                 payload.optJSONObject("fields")?.optString("f16")?.contains("C058") == true ||
                 payload.optJSONObject("fields")?.optJSONObject("f16")?.optString("code") == "C058" ||
                 ((code in setOf("OTD10", "TFD70") || code.startsWith("WTD")) &&
@@ -82,8 +74,8 @@ object LedgerReconciler {
             )) ||
             origin == "grab-wallet-api" && listOf("top up", "topup").any { it in tx.description.lowercase(Locale.ROOT) }
     }
-    private fun evidence(t: UnifiedTransaction) = Evidence(t, runCatching { JSONObject(t.rawPayload) }.getOrDefault(JSONObject()))
-    private fun amount(e: Evidence) = AmountKey(e.tx.money.currencyCode, e.tx.money.amountMinor, e.tx.provider, e.tx.direction)
+    private fun payloadOf(t: UnifiedTransaction) = runCatching { JSONObject(t.rawPayload) }.getOrDefault(JSONObject())
+    private fun evidence(t: UnifiedTransaction) = Evidence(t, payloadOf(t))
     private fun close(a: UnifiedTransaction, b: UnifiedTransaction, seconds: Long) = Duration.between(a.occurredAt, b.occurredAt).abs() <= Duration.ofSeconds(seconds)
     private fun compatibleAccount(a: UnifiedTransaction, b: UnifiedTransaction): Boolean =
         (a.pocket == null || b.pocket == null || a.pocket?.providerPocketId == b.pocket?.providerPocketId) &&
@@ -99,28 +91,6 @@ object LedgerReconciler {
             return low
         }
         return sorted.subList(lowerBound(time.minusSeconds(seconds)), lowerBound(time.plusSeconds(seconds).plusNanos(1)))
-    }
-
-    /** Only unambiguous reciprocal candidates are fused; source rows remain immutable. */
-    private fun pair(
-        primary: List<Evidence>, secondary: List<Evidence>,
-        windowSeconds: Long,
-        candidate: (Evidence, Evidence) -> Boolean,
-        merge: (UnifiedTransaction, UnifiedTransaction) -> UnifiedTransaction,
-    ): List<UnifiedTransaction> {
-        val index = secondary.groupBy(::amount).mapValues { (_, values) -> values.sortedBy { it.tx.occurredAt } }
-        val choices = primary.associate { p ->
-            p.tx.key to index[AmountKey(p.tx.money.currencyCode, p.tx.money.amountMinor, p.tx.provider,
-                if (p.tx.direction == Direction.CREDIT) Direction.DEBIT else Direction.CREDIT)]
-                .orEmpty().let { within(it, p.tx.occurredAt, windowSeconds) }.filter { candidate(p, it) }.map { it.tx }
-        }
-        val reverseCount = choices.values.flatten().groupingBy { it.key }.eachCount()
-        val used = mutableSetOf<String>()
-        val result = primary.map { p ->
-            val match = choices[p.tx.key]?.singleOrNull()?.takeIf { reverseCount[it.key] == 1 }
-            if (match == null) p.tx else { used += match.key; merge(p.tx, match) }
-        }
-        return result + secondary.map { it.tx }.filter { it.key !in used }
     }
 
     /** GoPay moves into its own savings pocket (GoPay Tabungan); always the user's own money. */
@@ -141,26 +111,44 @@ object LedgerReconciler {
         }
     }
 
+    /**
+     * Both sides of GoPay moves that stayed the user's own money: savings sweeps, and bank withdrawals paired
+     * one-to-one with the nearest Jago deposit of the same amount.
+     */
+    private fun ownTransferKeys(rows: List<Evidence>): Set<String> {
+        val deposits = rows.filter { it.tx.provider == Provider.JAGO && it.tx.direction == Direction.CREDIT && !it.refund && !it.internal }
+            .groupBy { it.tx.money }
+        val own = mutableSetOf<String>()
+        for (row in rows.sortedBy { it.tx.occurredAt }) {
+            val t = row.tx
+            if (t.provider != Provider.GOJEK || t.direction != Direction.DEBIT) continue
+            val tier = row.payload.optString("serviceTier")
+            if (tier == GOPAY_SAVINGS_SWEEP) own += t.key
+            if (tier !in GOPAY_BANK_TRANSFERS) continue
+            deposits[t.money].orEmpty()
+                .filter { it.tx.key !in own && close(it.tx, t, OWN_TRANSFER_WINDOW_SECONDS) }
+                .minByOrNull { Duration.between(t.occurredAt, it.tx.occurredAt).abs() }
+                ?.let { own += t.key; own += it.tx.key }
+        }
+        return own
+    }
+
     fun reconcileLedger(transactions: List<UnifiedTransaction>): List<UnifiedTransaction> {
-        val unique = transactions.distinctBy { it.key }
+        val rows = transactions.distinctBy { it.key }.map(::evidence)
         // Structural evidence only; never the account holder's name. Sources with saved data count as connected.
-        val connected = unique.mapTo(mutableSetOf()) { it.provider }
-        val credits = unique.filter { it.direction == Direction.CREDIT }.groupBy { it.money.currencyCode to it.money.amountMinor }
-        fun depositedElsewhere(t: UnifiedTransaction) = credits[t.money.currencyCode to t.money.amountMinor].orEmpty()
-            .any { it.provider != t.provider && close(it, t, OWN_TRANSFER_WINDOW_SECONDS) }
-        val initial = unique.map { t ->
-            val e = evidence(t)
-            val tier = e.payload.optString("serviceTier")
-            val ownTransfer = t.provider == Provider.GOJEK && t.direction == Direction.DEBIT &&
-                (tier == GOPAY_SAVINGS_SWEEP || tier in GOPAY_BANK_TRANSFERS && depositedElsewhere(t))
-            val (isTopUp, wallet) = if (t.provider == Provider.JAGO && e.funding && !e.internal &&
-                !e.payload.optBoolean("isPocketTransfer")) toppedUpWallet(e) else false to null
+        val connected = rows.mapTo(mutableSetOf()) { it.tx.provider }
+        val own = ownTransferKeys(rows)
+        val initial = rows.map { e ->
+            val t = e.tx
+            // Pocket and own-account moves already read as transfers; funding is money leaving for a wallet.
+            val walletFunding = e.funding && !e.internal && !e.payload.optBoolean("isPocketTransfer")
+            val (isTopUp, wallet) = if (walletFunding && t.provider == Provider.JAGO) toppedUpWallet(e) else false to null
             // A top-up into a wallet Artha can't read is where the spending ends for Artha, so it counts.
             val untrackedTopUp = isTopUp && (wallet == null || wallet !in connected)
             val payload = when {
-                ownTransfer -> e.payload.put("isOwnTransfer", true).toString()
+                t.key in own -> e.payload.put("isOwnTransfer", true).toString()
                 untrackedTopUp -> e.payload.put("untrackedWalletTopUp", true).toString()
-                e.funding -> e.payload.put("isWalletFunding", true).toString()
+                walletFunding -> e.payload.put("isWalletFunding", true).toString()
                 else -> t.rawPayload
             }
             t.copy(isConfirmed = e.confirmed, rawPayload = payload)
@@ -169,32 +157,40 @@ object LedgerReconciler {
         val bank = deduped.filter { it.provider == Provider.JAGO }
         val bankIdentities = bank.map { it.providerTransactionId.substringAfter(":") to it.money }.toSet()
         val orders = deduped.filter { it.provider != Provider.JAGO }.filterNot { o ->
-            evidence(o).origin == "jago-linked-local-hive" && (o.providerTransactionId.substringAfter(":") to o.money) in bankIdentities
+            payloadOf(o).optText("origin") == "jago-linked-local-hive" && (o.providerTransactionId.substringAfter(":") to o.money) in bankIdentities
         }
-        val bankIndex = bank.map(::evidence).groupBy { it.tx.money.currencyCode to it.tx.money.amountMinor }
+        val bankIndex = bank.map(::evidence).groupBy { it.tx.money }
+        val referenced = mutableSetOf<String>() // Orders whose candidates share a payment reference.
         val choices = orders.associate { o ->
             val orderEv = evidence(o)
             val orderId = orderEv.order.ifBlank { o.providerTransactionId.removePrefix("gopay:") }
-            val candidates = bankIndex[o.money.currencyCode to o.money.amountMinor].orEmpty().filter { e ->
+            val candidates = bankIndex[o.money].orEmpty().filter { e ->
                 val b = e.tx
                 o.direction == b.direction && close(o, b, 7 * 86400L) && isMatchingProvider(b, paymentProvider(o)) &&
                     compatibleAccount(o, b) && !e.funding
             }
             val exactRefMatch = if (orderId.isNotBlank()) {
                 candidates.filter { e ->
-                    val jagoF6 = e.payload.optJSONObject("fields")?.optString("f6").orEmpty()
-                    val jagoF18 = e.payload.optJSONObject("fields")?.optString("f18").orEmpty()
+                    val jagoF6 = e.payload.optJSONObject("fields")?.optText("f6").orEmpty()
+                    val jagoF18 = e.payload.optJSONObject("fields")?.optText("f18").orEmpty()
                     val refs = listOf(e.reference, jagoF6, jagoF18).map { it.removeSuffix("-1").trim() }.filter { it.isNotBlank() }
                     orderId in refs || o.providerTransactionId in refs
                 }
             } else emptyList()
-            o.key to (if (exactRefMatch.isNotEmpty()) exactRefMatch else candidates).map { it.tx }
+            if (exactRefMatch.isNotEmpty()) referenced += o.key
+            o.key to exactRefMatch.ifEmpty { candidates }.map { it.tx }
         }
-        val reverseCount = choices.values.flatten().groupingBy { it.key }.eachCount()
         val assigned = mutableMapOf<String, UnifiedTransaction>()
-        for (o in orders) choices[o.key]?.singleOrNull()?.takeIf { reverseCount[it.key] == 1 }?.let { assigned[o.key] = it }
+        val taken = mutableSetOf<String>()
+        // A shared reference is proof, so those pairs settle before same-amount guesses compete for the row.
+        for (pass in listOf(choices.filterKeys { it in referenced }, choices)) {
+            val open = pass.filterKeys { it !in assigned }.mapValues { (_, rows) -> rows.filter { it.key !in taken } }
+            val claims = open.values.flatten().groupingBy { it.key }.eachCount()
+            for ((order, options) in open) {
+                options.singleOrNull()?.takeIf { claims[it.key] == 1 }?.let { assigned[order] = it; taken += it.key }
+            }
+        }
         // Contested candidates (repeated amounts) resolve one-to-one by nearest time, within a day.
-        val taken = assigned.values.mapTo(mutableSetOf()) { it.key }
         val orderByKey = orders.associateBy { it.key }
         val contested = choices.filter { (k, v) -> k !in assigned && v.isNotEmpty() }
             .flatMap { (k, v) -> v.filter { it.key !in taken }.map { b -> Triple(orderByKey.getValue(k), b, Duration.between(orderByKey.getValue(k).occurredAt, b.occurredAt).abs()) } }
@@ -208,11 +204,11 @@ object LedgerReconciler {
         val enriched = orders.map { o ->
             val b = assigned[o.key]
             if (b == null) {
-                // Plausible partners that remain unassigned could double count this payment.
-                if (choices[o.key].orEmpty().isNotEmpty() && o.isConfirmed) o.copy(isConfirmed = false) else o
+                // A partner nobody claimed could be this same payment, so counting both would double it.
+                if (o.isConfirmed && choices[o.key].orEmpty().any { it.key !in taken }) o.copy(isConfirmed = false) else o
             } else {
                 matched += b.key
-                mergeGroupedTransaction(o, b, Provider.JAGO)
+                mergeGroupedTransaction(o, b)
             }
         }
         val result = reconcileReversals(reconcilePartialRefunds(enriched + bank.filter { it.key !in matched }))
@@ -230,7 +226,7 @@ object LedgerReconciler {
             val order = group.filter { !it.confirmed && it.tx.direction == payment.tx.direction }.singleOrNull() ?: continue
             if (!close(payment.tx, order.tx, 7 * 86400L)) continue
             consumed += payment.tx.key; consumed += order.tx.key
-            combined += mergeGroupedTransaction(order.tx, payment.tx, payment.tx.provider)
+            combined += mergeGroupedTransaction(order.tx, payment.tx)
         }
         return combined + transactions.filter { it.key !in consumed }
     }
@@ -258,7 +254,7 @@ object LedgerReconciler {
         val updated = receipts.map { receipt ->
             val wallet = choices[receipt.tx.key]?.singleOrNull()?.takeIf { reverse[it.key] == 1 }
             when {
-                wallet != null -> { consumed += wallet.key; mergeGroupedTransaction(receipt.tx, wallet, wallet.provider) }
+                wallet != null -> { consumed += wallet.key; mergeGroupedTransaction(receipt.tx, wallet) }
                 choices[receipt.tx.key].orEmpty().isNotEmpty() -> receipt.tx.copy(isConfirmed = false)
                 else -> receipt.tx
             }
@@ -267,23 +263,29 @@ object LedgerReconciler {
         return updated + transactions.filter { it.key !in consumed && it.key !in replaced }
     }
 
-    fun reconcilePocketTransfers(transactions: List<UnifiedTransaction>): List<UnifiedTransaction> {
-        val facts = transactions.map(::evidence)
-        val internal = facts.filter { it.tx.provider == Provider.JAGO && it.internal }
-        val paired = pair(internal.filter { it.tx.direction == Direction.DEBIT }, internal.filter { it.tx.direction == Direction.CREDIT },
-            windowSeconds = 60, candidate = { d, c ->
-                close(d.tx, c.tx, 60) && d.tx.pocket != null && c.tx.pocket != null &&
-                    d.tx.pocket?.providerPocketId != c.tx.pocket?.providerPocketId &&
-                    ((d.code.startsWith("SAD") && c.code.startsWith("SAC")) || d.reference.isNotBlank() && d.reference == c.reference)
-            }, merge = { d, c ->
-                val from = d.pocket?.name ?: "Pocket"
-                val to = c.pocket?.name ?: "Pocket"
-                val payload = evidence(d).payload.put("isPocketTransfer", true)
-                    .put("groupedTransactions", JSONArray().put(buildGroupEntry(d, "From $from")).put(buildGroupEntry(c, "To $to")))
-                d.copy(description = "Pocket Transfer: $from to $to", category = null, rawPayload = payload.toString())
-            })
-        val keys = internal.map { it.tx.key }.toSet()
-        return paired + transactions.filter { it.key !in keys }
+    /** Only unambiguous reciprocal debit and credit are fused; source rows remain immutable. */
+    private fun reconcilePocketTransfers(transactions: List<UnifiedTransaction>): List<UnifiedTransaction> {
+        val moves = transactions.map(::evidence).filter { it.tx.provider == Provider.JAGO && it.internal && it.tx.pocket != null }
+        val credits = moves.filter { it.tx.direction == Direction.CREDIT }.groupBy { it.tx.money }
+        val choices = moves.filter { it.tx.direction == Direction.DEBIT }.associateWith { d ->
+            credits[d.tx.money].orEmpty().filter { c ->
+                close(d.tx, c.tx, 60) && d.tx.pocket?.providerPocketId != c.tx.pocket?.providerPocketId &&
+                    (d.code.startsWith("SAD") && c.code.startsWith("SAC") || d.reference.isNotBlank() && d.reference == c.reference)
+            }
+        }
+        val claims = choices.values.flatten().groupingBy { it.tx.key }.eachCount()
+        val merged = mutableMapOf<String, UnifiedTransaction>()
+        val used = mutableSetOf<String>()
+        for ((d, options) in choices) {
+            val c = options.singleOrNull()?.takeIf { claims[it.tx.key] == 1 } ?: continue
+            val from = d.tx.pocket?.name.orEmpty()
+            val to = c.tx.pocket?.name.orEmpty()
+            val payload = d.payload.put("isPocketTransfer", true)
+                .put("groupedTransactions", JSONArray().put(buildGroupEntry(d.tx, "From $from")).put(buildGroupEntry(c.tx, "To $to")))
+            merged[d.tx.key] = d.tx.copy(description = "Pocket Transfer: $from to $to", category = null, rawPayload = payload.toString())
+            used += c.tx.key
+        }
+        return transactions.filter { it.key !in used }.map { merged[it.key] ?: it }
     }
 
     fun reconcileReversals(transactions: List<UnifiedTransaction>): List<UnifiedTransaction> {
@@ -336,7 +338,7 @@ object LedgerReconciler {
     private fun bankPaymentEvidence(tx: UnifiedTransaction): Evidence? {
         if (tx.provider == Provider.JAGO) return evidence(tx)
         if (paymentProvider(tx) != Provider.JAGO) return null
-        val groups = evidence(tx).payload.optJSONArray("groupedTransactions") ?: return null
+        val groups = payloadOf(tx).optJSONArray("groupedTransactions") ?: return null
         val group = (0 until groups.length()).mapNotNull(groups::optJSONObject).singleOrNull {
             it.optString("provider") == Provider.JAGO.name && "JAGO:${it.optString("providerTransactionId")}" == tx.key
         } ?: return null
@@ -378,7 +380,7 @@ object LedgerReconciler {
             val refunded = credits.fold(BigInteger.ZERO) { sum, credit -> sum + BigInteger.valueOf(credit.money.amountMinor) }
             if (credits.isEmpty() || refunded > BigInteger.valueOf(debit.money.amountMinor)) debit else {
                 used += credits.map { it.key }
-                val payload = evidence(debit).payload.put("grossPaidAmountMinor", debit.money.amountMinor).put("refundedAmountMinor", refunded.toLong())
+                val payload = payloadOf(debit).put("grossPaidAmountMinor", debit.money.amountMinor).put("refundedAmountMinor", refunded.toLong())
                 val groups = payload.optJSONArray("groupedTransactions") ?: JSONArray().put(buildGroupEntry(debit, "Original Charge"))
                 credits.forEach { groups.put(buildGroupEntry(it, "Partial Refund")) }
                 payload.put("groupedTransactions", groups)
@@ -391,56 +393,35 @@ object LedgerReconciler {
         return adjusted.filter { it.key !in used }
     }
 
-    internal fun mergeGroupedTransaction(
-        primary: UnifiedTransaction,
-        secondary: UnifiedTransaction,
-        secondaryProvider: Provider = Provider.JAGO,
-    ): UnifiedTransaction {
-        val pPayload = runCatching { JSONObject(primary.rawPayload) }.getOrNull() ?: JSONObject()
+    internal fun mergeGroupedTransaction(primary: UnifiedTransaction, secondary: UnifiedTransaction): UnifiedTransaction {
+        val payload = payloadOf(primary)
+        val existing = payload.optJSONArray("groupedTransactions")
         val grouped = JSONArray()
-        val existing = pPayload.optJSONArray("groupedTransactions")
         if (existing != null && existing.length() > 0) {
-            for (i in 0 until existing.length()) {
-                existing.optJSONObject(i)?.let { grouped.put(it) }
-            }
+            for (i in 0 until existing.length()) existing.optJSONObject(i)?.let { grouped.put(it) }
         } else {
             val primaryRole = when (primary.provider) {
-                Provider.SHOPEE -> if (pPayload.optString("origin") == "shopee-digital-api") "Digital Purchase" else "Marketplace Order"
+                Provider.SHOPEE -> if (payload.optString("origin") == "shopee-digital-api") "Digital Purchase" else "Marketplace Order"
                 Provider.GOJEK, Provider.GRAB -> "Trip / Ride"
-                else -> "Transaction"
+                Provider.JAGO -> "Transaction"
             }
             grouped.put(buildGroupEntry(primary, primaryRole))
         }
-
-        val sId = secondary.providerTransactionId
-        var alreadyPresent = false
-        for (i in 0 until grouped.length()) {
-            val gObj = grouped.optJSONObject(i) ?: continue
-            val gProv = gObj.optString("provider")
-            val id = gObj.optString("providerTransactionId")
-            if (gProv == secondaryProvider.name && id == sId) {
-                alreadyPresent = true
-                break
-            }
+        val present = (0 until grouped.length()).mapNotNull(grouped::optJSONObject).any {
+            it.optString("provider") == secondary.provider.name &&
+                it.optString("providerTransactionId") == secondary.providerTransactionId
         }
-        if (!alreadyPresent) {
-            val secondaryRole = when {
-                secondaryProvider == Provider.JAGO -> if (secondary.cardLast4 != null) "Card Payment" else "Bank Payment"
-                evidence(secondary).origin in setOf("gopay-order-history", "grab-wallet-api") -> "Wallet Payment"
+        if (!present) {
+            val role = when {
+                secondary.provider == Provider.JAGO -> if (secondary.cardLast4 != null) "Card Payment" else "Bank Payment"
+                payloadOf(secondary).optText("origin") in setOf("gopay-order-history", "grab-wallet-api") -> "Wallet Payment"
                 else -> "Linked Record"
             }
-            grouped.put(buildGroupEntry(secondary, secondaryRole, secondaryProvider))
+            grouped.put(buildGroupEntry(secondary, role))
         }
-
-        val mergedPayload = JSONObject(pPayload.toString())
-            .put("groupedTransactions", grouped)
-        val secondaryPocket = secondary.pocket
-        if (mergedPayload.optString("pocketName").isBlank() && secondaryPocket != null) {
-            mergedPayload.put("pocketName", secondaryPocket.name)
-        }
-        if (mergedPayload.optString("cardLast4").isBlank() && secondary.cardLast4 != null) {
-            mergedPayload.put("cardLast4", secondary.cardLast4)
-        }
+        payload.put("groupedTransactions", grouped)
+        secondary.pocket?.let { if (payload.optText("pocketName").isBlank()) payload.put("pocketName", it.name) }
+        secondary.cardLast4?.let { if (payload.optText("cardLast4").isBlank()) payload.put("cardLast4", it) }
 
         return primary.copy(
             money = secondary.money,
@@ -459,40 +440,16 @@ object LedgerReconciler {
             cardLast4 = primary.cardLast4 ?: secondary.cardLast4,
             pocket = primary.pocket ?: secondary.pocket,
             isQris = primary.isQris || secondary.isQris,
-            rawPayload = mergedPayload.toString(),
+            rawPayload = payload.toString(),
         )
     }
 
-    internal fun buildGroupEntry(
-        tx: UnifiedTransaction,
-        role: String,
-        overrideProvider: Provider? = null,
-    ): JSONObject {
-        val prov = overrideProvider ?: tx.provider
-        val p = runCatching { JSONObject(tx.rawPayload) }.getOrNull()
-        val subtitle = when {
-            prov == Provider.SHOPEE && p?.optString("shopName")?.isNotBlank() == true -> {
-                val shop = p.optString("shopName")
-                val itemsCount = p.optJSONArray("items")?.length() ?: 0
-                if (itemsCount > 1) "$shop ($itemsCount items)" else shop
-            }
-            prov == Provider.GOJEK && p?.optString("pickupLocation")?.isNotBlank() == true -> {
-                val pickup = p.optString("pickupLocation")
-                val dropoff = p.optString("dropoffLocation")
-                "$pickup to $dropoff"
-            }
-            else -> {
-                val card = (tx.cardLast4 ?: p?.optString("cardLast4"))?.takeUnless { it == "null" || it.isBlank() }?.let { "Card $it" }
-                val pocket = tx.pocket?.name ?: p?.optString("pocketName")?.takeUnless { it == "null" || it.isBlank() }
-                listOfNotNull(card, pocket).joinToString(" - ").ifBlank { tx.description }
-            }
-        }
+    internal fun buildGroupEntry(tx: UnifiedTransaction, role: String): JSONObject {
         return JSONObject()
-            .put("provider", prov.name)
+            .put("provider", tx.provider.name)
             .put("role", role)
             .put("providerTransactionId", tx.providerTransactionId)
             .put("description", tx.description)
-            .put("subtitle", subtitle)
             .put("direction", tx.direction.name)
             .put("amountMinor", tx.money.amountMinor)
             .put("currencyCode", tx.money.currencyCode)

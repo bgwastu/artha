@@ -1,8 +1,8 @@
 // Category review, as the app has it: one unsure payment at a time, or a whole month by merchant.
-import { state, save, review, merchants } from "./store.js";
+import { state, saveAll, review, merchants, pull } from "./store.js";
 import * as moves from "./session.js";
 import { jakartaToday, addMonths } from "./filter.js";
-import { el, icon, iconButton, button, categoryIcon, sheet } from "./dom.js";
+import { el, icon, iconButton, button, categoryIcon, sheet, loading, redraw, focusable, saveProblem, saving } from "./dom.js";
 import { openDetail } from "./detail.js";
 
 const view = {};
@@ -27,21 +27,11 @@ export function render(into) {
 export function update() {
   // A save can finish after the user has left.
   if (location.hash !== "#review") return;
-  const focused = document.activeElement?.dataset.focus ?? view.focus;
-  root.replaceChildren(...[header(), modes(), view.problem && el("p", { class: "review error", role: "alert" }, view.problem), body(), view.undo && snackbar()].filter(Boolean));
-  // Drawing again, or switching a button off while saving, drops the keyboard focus; put it back.
-  if (!view.busy && focused && document.activeElement === document.body) {
-    root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-    view.focus = null;
-  } else view.focus = focused;
+  redraw(root, view, [header(), modes(), saveProblem(view.problem), body(), view.undo && snackbar()]);
 }
 
 /** A button that keeps its keyboard focus across redraws and is off while saving. */
-function control(node, focus) {
-  node.dataset.focus = focus;
-  if (view.busy) node.disabled = true;
-  return node;
-}
+const control = (node, focus) => focusable(node, focus, view.busy);
 
 function header() {
   const go = (months) => () => {
@@ -78,26 +68,13 @@ const modes = () =>
   });
 
 function body() {
-  if (!state.loaded) return el("div", { class: "feedback", role: "status" }, icon("sync", "big spinning"), el("h2", {}, "Loading transactions"));
+  if (!state.loaded) return loading("transactions", state.error, pull);
   return view.mode === "one" ? oneByOne() : wholeMonth();
 }
 
 /** Saves one change per payment, with the buttons off. Returns false and says why if one fails. */
 // shortcut: one request per payment; batch them in the core if a merchant with many payments feels slow.
-async function commit(changes) {
-  Object.assign(view, { busy: true, problem: "" });
-  update();
-  try {
-    for (const [field, key, value] of changes) await save(field, key, value);
-    return true;
-  } catch (error) {
-    view.problem = `Couldn’t save. ${error.message}`;
-    return false;
-  } finally {
-    view.busy = false;
-    update();
-  }
-}
+const commit = (changes) => saving(view, update, () => saveAll(() => changes));
 
 /** "Today, 14:05", "Yesterday, 09:12", else the full date. */
 const when = (record) => (["Today", "Yesterday"].includes(record.dayLabel) ? `${record.dayLabel}, ${record.time}` : record.date);

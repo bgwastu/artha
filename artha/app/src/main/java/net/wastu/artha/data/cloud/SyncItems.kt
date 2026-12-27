@@ -12,6 +12,7 @@ import net.wastu.artha.data.analysis.AI_REASON_PREFIX
 import net.wastu.artha.data.analysis.AiRecord
 import net.wastu.artha.data.analysis.AnalysisSnapshot
 import net.wastu.artha.data.analysis.AnalysisStore
+import net.wastu.artha.core.model.toLowerHex
 import net.wastu.artha.data.analysis.CategoryContext
 import net.wastu.artha.data.analysis.MERCHANT_REASON_PREFIX
 import net.wastu.artha.data.ledger.ProviderObservations
@@ -20,8 +21,7 @@ import org.json.JSONObject
 /** One syncable fact. [id] names it on every device; the newer [ts] wins. */
 internal data class SyncItem(val id: String, val ts: Long, val body: JSONObject) {
     val hash: String
-        get() = MessageDigest.getInstance("SHA-256").digest(CategoryContext.canonical(body).toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        get() = MessageDigest.getInstance("SHA-256").digest(CategoryContext.canonical(body).toByteArray(Charsets.UTF_8)).toLowerHex()
 }
 
 /** Raw ledger rows. They never change, so they have no age: whichever copy arrives first stays. */

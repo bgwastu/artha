@@ -64,13 +64,6 @@ impl Direction {
             _ => None,
         }
     }
-
-    pub fn opposite(self) -> Direction {
-        match self {
-            Direction::Credit => Direction::Debit,
-            Direction::Debit => Direction::Credit,
-        }
-    }
 }
 
 /// What a payment means for the user's money.

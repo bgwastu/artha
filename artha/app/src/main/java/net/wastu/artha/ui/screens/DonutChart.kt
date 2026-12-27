@@ -42,9 +42,9 @@ import kotlin.math.abs
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import net.wastu.artha.core.model.Money
+import net.wastu.artha.core.model.formatMoney
 import net.wastu.artha.ui.categoryColorFor
 import net.wastu.artha.ui.categoryIconFor
-import net.wastu.artha.ui.formatMoney
 
 /** A slice is labelled when it is big enough to read, or when it is the picked one. */
 private fun SpendingChartLogic.Slice.showsLabel(index: Int, selected: Int?) = percent >= 4 || selected == index
@@ -59,9 +59,9 @@ internal fun DonutChart(
     onSelect: (Int?) -> Unit,
     onOpenCategory: (SpendingChartLogic.Slice) -> Unit,
     total: Long,
+    totalLabel: String,
     modifier: Modifier = Modifier,
     totalDeltaPercent: Float? = null,
-    canGoNext: Boolean = true,
 ) {
     if (slices.isEmpty()) return
 
@@ -112,7 +112,7 @@ internal fun DonutChart(
                 }
             },
             holeContent = {
-                DonutHole(picked, icons, total, totalDeltaPercent, canGoNext, onOpenCategory)
+                DonutHole(picked, icons, totalLabel, total, totalDeltaPercent, onOpenCategory)
             },
         )
     }
@@ -179,9 +179,9 @@ private fun rememberAnimatedSlices(slices: List<SpendingChartLogic.Slice>): List
 private fun DonutHole(
     picked: SpendingChartLogic.Slice?,
     icons: Map<String, String>,
+    totalLabel: String,
     total: Long,
     totalDeltaPercent: Float?,
-    canGoNext: Boolean,
     onOpenCategory: (SpendingChartLogic.Slice) -> Unit,
 ) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -199,7 +199,7 @@ private fun DonutHole(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    if (state != null) PickedSliceDetail(state, icons) else SpendingTotal(total, totalDeltaPercent, canGoNext)
+                    if (state != null) PickedSliceDetail(state, icons) else MonthTotal(totalLabel, total, totalDeltaPercent)
                 }
             }
         }
@@ -239,9 +239,9 @@ private fun PickedSliceDetail(slice: SpendingChartLogic.Slice, icons: Map<String
 }
 
 @Composable
-private fun SpendingTotal(total: Long, deltaPercent: Float?, canGoNext: Boolean) {
+private fun MonthTotal(label: String, total: Long, deltaPercent: Float?) {
     Text(
-        if (canGoNext) "Spending" else "Spending to date",
+        label,
         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         maxLines = 1,

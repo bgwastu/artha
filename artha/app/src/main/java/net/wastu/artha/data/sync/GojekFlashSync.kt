@@ -99,10 +99,10 @@ class GojekScreenSync(
         if (!gojekImportEnabled) return@withContext skipped(Result.SKIPPED, "gojek import disabled")
         if (Build.VERSION.SDK_INT < 33) return@withContext skipped(Result.ROOT_UNAVAILABLE, "screen walk needs Android 13")
         if (shouldAbort() || !isInteractive()) return@withContext skipped(Result.SKIPPED_SCREEN_OFF, "display is off")
-        val installed = sh("pm path com.gojek.app 2>/dev/null")
+        val installed = reader.isPackageInstalled("com.gojek.app")
             ?: return@withContext skipped(Result.ROOT_UNAVAILABLE, "no root shell")
-        if (installed.none { it.startsWith("package:") }) return@withContext skipped(Result.SKIPPED, "gojek not installed")
-        if (gojekResumed()) return@withContext skipped(Result.SKIPPED_GOJEK_IN_USE, "gojek is on screen")
+        if (!installed) return@withContext skipped(Result.SKIPPED, "gojek not installed")
+        if (reader.isResumedOnDisplay0("com.gojek.app")) return@withContext skipped(Result.SKIPPED_GOJEK_IN_USE, "gojek is on screen")
 
         val store = GojekScreenStore(reader.context.filesDir)
         val zone = ZoneId.systemDefault()
@@ -133,7 +133,7 @@ class GojekScreenSync(
             withContext(NonCancellable) {
                 session.close()
                 // Leave Gojek alone if the user opened it meanwhile; otherwise retire the walk's process.
-                if (!gojekResumed()) sh("am force-stop com.gojek.app")
+                if (!reader.isResumedOnDisplay0("com.gojek.app")) sh("am force-stop com.gojek.app")
             }
         }
         log("walk: $outcome")
@@ -148,11 +148,6 @@ class GojekScreenSync(
             else -> Result.QUIET
         }
     }
-
-    /** True when a Gojek activity is resumed on the user's display, which means they have it open. */
-    private suspend fun gojekResumed(): Boolean =
-        sh("dumpsys activity activities | awk '/^Display #/ { d = \$2 } /topResumedActivity=/ && /com\\.gojek\\.app/ && d == \"#0\" { n++ } END { print n + 0 }'")
-            ?.firstOrNull()?.trim()?.toIntOrNull()?.let { it > 0 } ?: false
 
     private suspend fun sh(command: String): List<String>? = reader.executeCommandWithOutput(command)
 

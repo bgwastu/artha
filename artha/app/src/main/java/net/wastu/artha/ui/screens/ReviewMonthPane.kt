@@ -3,7 +3,6 @@ package net.wastu.artha.ui.screens
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,11 +37,11 @@ import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Money
 import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMoney
 import net.wastu.artha.data.analysis.AnalysisSnapshot
 import net.wastu.artha.data.analysis.UNCATEGORIZED_LABEL
 import net.wastu.artha.ui.ArthaViewModel
 import net.wastu.artha.ui.components.ConnectedChoiceRow
-import net.wastu.artha.ui.formatMoney
 import net.wastu.artha.ui.paymentRowAmount
 
 /** Every merchant of a month with one-tap category chips; the whole group is categorized together. */
@@ -111,7 +110,7 @@ internal fun mostUsedCategories(
     type: TransactionType,
     categories: List<String>,
 ): List<String> {
-    val used = rows.filter { it.type == type }.mapNotNull { snapshot.categories[it.key] ?: it.category }
+    val used = rows.filter { it.isConfirmed && it.type == type }.mapNotNull { snapshot.categories[it.key] ?: it.category }
         .filter { it in categories }.groupingBy { it }.eachCount()
     return (used.entries.sortedByDescending { it.value }.map { it.key } + categories).distinct().take(4)
 }
@@ -122,7 +121,6 @@ private fun chipsFor(group: MerchantGroup, topCategories: List<String>): List<St
     return if (own != null) listOf(own) + topCategories else topCategories
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MerchantGroupRow(
     group: MerchantGroup,

@@ -185,12 +185,12 @@ class GojekProviderContractTest {
         assertEquals(1, GojekProviderParser.paymentPage(GojekProviderParser.decodeBody(json, "")).items.size)
         assertEquals(1, GojekProviderParser.paymentPage(GojekProviderParser.decodeBody(output.toByteArray(), "gzip")).items.size)
         val compressed = Base64.getDecoder().decode("GxUBYIzTFfMjlHEPIm+pX35GEJSqmv1Y96r9vnT61G2hPsQ8l+6bCILhoPnJJgYRdGMb05YVCNqqOklBx5WDCWdSG6bz9leH3W5XzSMhhcMxidu0hIP5jnTMPEUqFbnG4oEmqFCdwIEaQ3gkYGUzTd08BcGPg5+k2+vCWILTD3gbry/JHZAcAQ==")
-        val orders = GojekProviderParser.orderCards(GojekProviderParser.decodeBody(compressed, "br"))
+        val orders = GojekProviderParser.orderPage(GojekProviderParser.decodeBody(compressed, "br")).orders
         assertEquals(1, orders.size)
         assertEquals("fictional-booking-01", orders.single().number)
         assertEquals("Fictional destination", orders.single().description)
         failure { GojekProviderParser.decodeBody(json, "unsupported") }
-        failure { GojekProviderParser.readBounded(ByteArray(GojekProviderParser.MAX_BODY_BYTES + 1).inputStream()) }
+        failure { ByteArray(MAX_BODY_BYTES + 1).inputStream().readBounded(GojekProviderParser.TOO_LARGE) }
     }
 
     @Test fun detailEnrichmentRequiresMatchingFinancialFieldsAndExactBookingNumber() {
@@ -206,6 +206,17 @@ class GojekProviderContractTest {
         failure { GojekProviderParser.enrich(transaction, JSONObject(detail.toString()).put("amount", JSONObject().put("value", 25001).put("currency", "IDR")), listOf(order)) }
         failure { GojekProviderParser.enrich(transaction, JSONObject(detail.toString()).put("order_timestamp", "2026-01-01T03:04:06Z"), listOf(order)) }
         failure { GojekProviderParser.enrich(transaction, JSONObject(detail.toString()).put("payment_type", "CREDIT"), listOf(order)) }
+    }
+
+    @Test fun screenRowsWithMinutePrecisionAcceptDetailsFromTheSameMinute() {
+        val exact = requireNotNull(GojekProviderParser.payment(payment()))
+        val screen = exact.copy(rawPayload = JSONObject(exact.rawPayload).put("timePrecision", "minute").toString(),
+            occurredAt = Instant.parse("2026-01-01T03:04:00Z"))
+        val detail = payment().put("detail_view_items", JSONArray().put(JSONObject().put("title", "Merchant name").put("value", "Kopi Kenangan")))
+        val enriched = GojekProviderParser.enrich(screen, detail, emptyList())
+        assertEquals("Kopi Kenangan", enriched.description)
+        assertEquals(screen.occurredAt, enriched.occurredAt)
+        failure { GojekProviderParser.enrich(screen, JSONObject(detail.toString()).put("order_timestamp", "2026-01-01T10:05:00+07:00"), emptyList()) }
     }
 
     @Test fun nativeOrderPagePreservesValidCardsBesideMalformedActionsWithoutCoercingCodes() {
@@ -252,14 +263,13 @@ class GojekProviderContractTest {
             }
             override fun close() { closed = true; super.close() }
         }
-        val error = failure { GojekProviderParser.readBounded(input) {
-            GojekProviderParser.remainingTimeoutMillis(20_000_000, 15_000, elapsed)
-        } }
+        val checkpoint = { remainingTimeoutMillis(20_000_000, 15_000, "expired", elapsed); Unit }
+        val error = failure { input.readBounded(GojekProviderParser.TOO_LARGE, checkpoint, checkpoint) }
         assertEquals(AccountStatus.ERROR, error.status)
         assertTrue(reads < 32)
         assertTrue(closed)
-        assertEquals(15_000, GojekProviderParser.remainingTimeoutMillis(20_000_000_000, 15_000, 0))
-        assertEquals(1, GojekProviderParser.remainingTimeoutMillis(20_000_000, 15_000, 19_500_000))
+        assertEquals(15_000, remainingTimeoutMillis(20_000_000_000, 15_000, "expired", 0))
+        assertEquals(1, remainingTimeoutMillis(20_000_000, 15_000, "expired", 19_500_000))
     }
 
     @Test fun cancellationDuringBodyConsumptionClosesStreamAndRemainsCancellation() {
@@ -274,7 +284,8 @@ class GojekProviderContractTest {
             override fun close() { closed = true; super.close() }
         }
         try {
-            GojekProviderParser.readBounded(input) { if (read) throw cancelled }
+            val checkpoint = { if (read) throw cancelled }
+            input.readBounded(GojekProviderParser.TOO_LARGE, checkpoint, checkpoint)
             fail("Expected cancellation")
         } catch (error: CancellationException) { assertSame(cancelled, error) }
         assertTrue(closed)
@@ -388,20 +399,11 @@ class GojekProviderContractTest {
         assertFalse(GojekProviderParser.lacksMerchant(named))
     }
 
-    @Test fun cachedPaymentsFinishPartialWhenLiveSessionIsInvalid() {
-        val rows = ImportRows()
-        rows.readRow { requireNotNull(GojekProviderParser.payment(payment())) }
-        rows.issue(ProviderReadException(AccountStatus.NEEDS_LOGIN, GOJEK_NEEDS_LOGIN_MESSAGE))
-        val partial = assertThrows(PartialImportException::class.java) { rows.finish() }
-        assertEquals(1, partial.transactions.size)
-        assertTrue(partial.message!!.contains(GOJEK_NEEDS_LOGIN_MESSAGE))
-    }
-
     @Test fun readsAndroidPreferencesAndDecryptsOnlyTheNativeSessionStorageContract() {
-        val prefs = GojekProviderParser.preferences("<map><string name=\"key_scp_login_access_token\">lnYDhnAXGNo3sbDErSSgmd+pogAdg+kilGAQ5VTN/6cIxC23mt/DLcxbL01pLZ5f</string></map>".toByteArray())
+        val prefs = parseSharedPreferences("<map><string name=\"key_scp_login_access_token\">lnYDhnAXGNo3sbDErSSgmd+pogAdg+kilGAQ5VTN/6cIxC23mt/DLcxbL01pLZ5f</string></map>".toByteArray(), "Gojek")
         assertEquals("fictional.header.body.signature.tail", GojekProviderParser.decryptAccessToken(prefs.getValue("key_scp_login_access_token")))
         assertEquals(AccountStatus.NEEDS_LOGIN, failure { GojekProviderParser.decryptAccessToken("not-an-encrypted-session") }.status)
-        failure { GojekProviderParser.preferences("<!DOCTYPE map [<!ENTITY x SYSTEM 'file:///fictional'>]><map/>".toByteArray()) }
+        failure { parseSharedPreferences("<!DOCTYPE map [<!ENTITY x SYSTEM 'file:///fictional'>]><map/>".toByteArray(), "Gojek") }
         failure { GojekProviderParser.paymentPage(JSONObject().put("success", false).put("data", JSONObject())) }
     }
 

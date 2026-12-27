@@ -66,21 +66,20 @@ object TransactionDecipherer {
 
         // 4. GoPay Payments via Linked Jago Pocket
         if (c in setOf("GPD01", "GPD05", "GPC02") || (d.equals("GoPay", ignoreCase = true) && n.contains("Gopay", ignoreCase = true))) {
-            if (d.startsWith("QRIS", ignoreCase = true) || n.contains("QRIS", ignoreCase = true) ||
-                m.contains("QRIS", ignoreCase = true) || listOf(d, n, m).any { it.contains("Pembayaran QRIS", ignoreCase = true) }) {
+            // Step 1 already took descriptions starting with QRIS and notes mentioning it.
+            if (m.contains("QRIS", ignoreCase = true) || d.contains("Pembayaran QRIS", ignoreCase = true)) {
                 return decipher("QRD01", m, d, n, direction)
+            }
+            // Ride notes carry the destination on their second line.
+            fun ride(label: String): String {
+                val destination = n.lines().getOrNull(1)?.replace(Regex("#.*$"), "")?.trim()?.takeIf { it.isNotBlank() }
+                return if (destination != null) "$label: ${titleCase(destination)}" else label
             }
             val title = when {
                 c == "GPC02" || d.contains("Refund", ignoreCase = true) -> "GoPay Refund"
                 n.contains("Tip", ignoreCase = true) -> "GoPay Tip"
-                n.contains("GO-RIDE", ignoreCase = true) -> {
-                    val dest = n.lines().getOrNull(1)?.replace(Regex("#.*$"), "")?.trim()?.takeIf { it.isNotBlank() }
-                    if (dest != null) "GoRide: ${titleCase(dest)}" else "GoRide"
-                }
-                n.contains("GO-CAR", ignoreCase = true) -> {
-                    val dest = n.lines().getOrNull(1)?.replace(Regex("#.*$"), "")?.trim()?.takeIf { it.isNotBlank() }
-                    if (dest != null) "GoCar: ${titleCase(dest)}" else "GoCar"
-                }
+                n.contains("GO-RIDE", ignoreCase = true) -> ride("GoRide")
+                n.contains("GO-CAR", ignoreCase = true) -> ride("GoCar")
                 d.isNotBlank() && !d.equals("GoPay", ignoreCase = true) -> titleCase(d)
                 m.isNotBlank() && !m.equals("GoPay", ignoreCase = true) -> titleCase(m)
                 else -> "GoPay Payment"
@@ -92,17 +91,18 @@ object TransactionDecipherer {
             )
         }
         // 5. E-Wallet Top-ups (ShopeePay, OVO, DANA, GoPay, LinkAja)
+        val lowerNotes = n.lowercase(Locale.ROOT)
+        val lowerNames = listOf(m.lowercase(Locale.ROOT), d.lowercase(Locale.ROOT))
+        fun named(vararg wallets: String) = wallets.any { wallet -> lowerNames.any { wallet in it } }
         val isEWalletTopUp = c in setOf("WTD02", "WTD03", "WTD06", "WTD-AJ-EWALLET") ||
-            (c.startsWith("WTD") && listOf("gopay", "ovo", "shopeepay", "dana", "linkaja", "dnid").any {
-                it in m.lowercase(Locale.ROOT) || it in d.lowercase(Locale.ROOT) || it in n.lowercase(Locale.ROOT)
-            })
+            (c.startsWith("WTD") && listOf("gopay", "ovo", "shopeepay", "dana", "linkaja", "dnid").any { named(it) || it in lowerNotes })
         if (isEWalletTopUp) {
             val wallet = when {
-                listOf("ovo").any { it in m.lowercase(Locale.ROOT) || it in d.lowercase(Locale.ROOT) || it in n.lowercase(Locale.ROOT) } -> "OVO"
-                listOf("shopeepay", "shopee").any { it in m.lowercase(Locale.ROOT) || it in d.lowercase(Locale.ROOT) } -> "ShopeePay"
-                listOf("dana", "dnid").any { it in m.lowercase(Locale.ROOT) || it in d.lowercase(Locale.ROOT) } -> "DANA"
-                listOf("gopay", "gojek").any { it in m.lowercase(Locale.ROOT) || it in d.lowercase(Locale.ROOT) } -> "GoPay"
-                listOf("linkaja").any { it in m.lowercase(Locale.ROOT) || it in d.lowercase(Locale.ROOT) } -> "LinkAja"
+                named("ovo") || "ovo" in lowerNotes -> "OVO"
+                named("shopee") -> "ShopeePay"
+                named("dana", "dnid") -> "DANA"
+                named("gopay", "gojek") -> "GoPay"
+                named("linkaja") -> "LinkAja"
                 m.isNotBlank() -> titleCase(m)
                 d.isNotBlank() -> titleCase(d)
                 else -> "E-Wallet"

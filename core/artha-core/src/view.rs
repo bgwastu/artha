@@ -139,22 +139,18 @@ pub(crate) fn strip_qris_suffix(text: &str) -> &str {
     }
 }
 
-/// `\s+[a-z]{0,3}\d{3,6}\s*$`.
+/// `\s+[a-z]{0,3}\d{3,6}\s*$`, case-insensitive.
 pub(crate) fn strip_terminal_number(text: &str) -> &str {
     let t = text.trim_end_matches(is_space);
     let digits = t.len() - t.trim_end_matches(|c: char| c.is_ascii_digit()).len();
-    if digits < 3 {
+    if !(3..=6).contains(&digits) {
         return text;
     }
-    // A run longer than six still matches its last six digits only if a letter or space precedes those six.
-    let start = t.len() - digits.min(6);
-    if digits > 6 {
-        return text;
-    }
+    let start = t.len() - digits;
     let head = &t[..start];
     let letters = head.len()
         - head
-            .trim_end_matches(|c: char| c.is_ascii_lowercase())
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
             .len();
     for take in (0..=letters.min(3)).rev() {
         let before = &head[..head.len() - take];
@@ -204,12 +200,10 @@ fn qris_merchant_hint(payload: &Obj) -> Option<String> {
         "bank bri",
         "bsi",
         "bank syariah",
+        "bank syariah indonesia",
         "bank jago",
     ];
-    if acquirers
-        .iter()
-        .any(|a| lowered.starts_with(a) || lowered.ends_with(a))
-    {
+    if acquirers.contains(&lowered.trim_matches([' ', '-'])) {
         return None;
     }
     Some(titled)
@@ -334,13 +328,10 @@ impl TagKind {
 /// Short facts shown before a payment title.
 pub fn tags(tx: &Transaction) -> Vec<(TagKind, String)> {
     let payload = json::parse_object(&tx.raw_payload);
-    let flag = |name: &str| payload.as_ref().is_some_and(|p| json::opt_bool(p, name));
     let credit = tx.direction == Direction::Credit;
     let reversed = tx.is_reversed_record();
-    let transfer = flag("isPocketTransfer")
-        || flag("isWalletFunding")
-        || flag("isOwnTransfer")
-        || text::starts_with_ignore_case(&tx.description, "Pocket Transfer:");
+    // Follows the accounting type, so source codes and the user's own override both count.
+    let transfer = tx.is_confirmed && tx.tx_type() == TransactionType::Transfer;
     // Only the reference-matched refund path records refundedAmountMinor.
     let partial = !reversed
         && !credit
@@ -357,22 +348,20 @@ pub fn tags(tx: &Transaction) -> Vec<(TagKind, String)> {
         .or_else(|| payload.as_ref().map(|p| json::opt_string(p, "cardLast4")))
         .map(|c| text::trim(&c).to_string())
         .filter(|c| c.chars().count() == 4 && c.chars().all(char::is_numeric));
-    let mut tags = Vec::new();
+    let mut tags: Vec<(TagKind, String)> = Vec::new();
     if reversed {
         tags.push(if credit {
-            (TagKind::Refund, "Refund")
+            (TagKind::Refund, "Refund".into())
         } else {
-            (TagKind::Reversed, "Reversed")
+            (TagKind::Reversed, "Reversed".into())
         });
     } else if transfer {
-        tags.push((TagKind::Transfer, "Transfer"));
+        tags.push((TagKind::Transfer, "Transfer".into()));
     } else if partial {
-        tags.push((TagKind::PartialRefund, "Partial refund"));
+        tags.push((TagKind::PartialRefund, "Partial refund".into()));
     } else if grouped {
-        tags.push((TagKind::Grouped, "Grouped"));
+        tags.push((TagKind::Grouped, "Grouped".into()));
     }
-    let mut tags: Vec<(TagKind, String)> =
-        tags.into_iter().map(|(k, l)| (k, l.to_string())).collect();
     if let Some(card) = card {
         tags.push((TagKind::Card, card));
     }
@@ -492,8 +481,13 @@ pub fn day_label(day: i64, today: i64) -> String {
     }
 }
 
-fn tone(tx: &Transaction, tags: &[(TagKind, String)]) -> &'static str {
-    if tx.is_reversed_record() || tags.iter().any(|(k, _)| *k == TagKind::Transfer) {
+/// Reversed charges and own transfers aren't spending: no category, and a muted amount.
+fn moved_money(tx: &Transaction) -> bool {
+    tx.is_reversed_record() || tx.tx_type() == TransactionType::Transfer
+}
+
+fn tone(tx: &Transaction) -> &'static str {
+    if moved_money(tx) {
         "muted"
     } else if tx.direction == Direction::Credit {
         "income"
@@ -561,9 +555,48 @@ fn item_price(raw: &str) -> String {
     }
 }
 
+/// Parser bookkeeping that would match every row from a source, or put internal codes on screen.
+const INTERNAL_PAYLOAD_KEYS: [&str; 20] = [
+    "origin",
+    "provider",
+    "code",
+    "pocketId",
+    "role",
+    "direction",
+    "currencyCode",
+    "paymentEvidence",
+    "paymentStatus",
+    "paymentDirection",
+    "timestampKind",
+    "timePrecision",
+    "refundState",
+    "orderMatchEvidence",
+    "sourceTxType",
+    "sourceCoreTxType",
+    "sourceListType",
+    "sourceChargeSource",
+    "f1",
+    "f22",
+];
+
 fn payload_strings(value: &Value, out: &mut Vec<String>) {
     match value {
-        Value::Object(o) => o.values().for_each(|v| payload_strings(v, out)),
+        Value::Object(o) => {
+            for (key, child) in o {
+                if INTERNAL_PAYLOAD_KEYS.contains(&key.as_str()) {
+                    continue;
+                }
+                match child {
+                    // Grouped records keep each source's payload as a JSON string.
+                    Value::String(raw) if key == "rawPayload" => {
+                        if let Ok(nested) = serde_json::from_str::<Value>(raw) {
+                            payload_strings(&nested, out);
+                        }
+                    }
+                    _ => payload_strings(child, out),
+                }
+            }
+        }
         Value::Array(a) => a.iter().for_each(|v| payload_strings(v, out)),
         Value::String(s) if !text::is_blank(s) => out.push(s.clone()),
         _ => {}
@@ -579,12 +612,17 @@ fn methods(tx: &Transaction, payload: Option<&Obj>) -> Vec<&'static str> {
             .unwrap_or_default()
     };
     let (code, paid_by) = (field("code"), field("paymentMethod"));
+    let hive_code = payload
+        .and_then(|p| json::opt_object(p, "fields"))
+        .map(|f| json::opt_string(f, "f1"))
+        .unwrap_or_default();
+    let text_field = |name: &str| payload.map(|p| opt_text(p, name)).unwrap_or_default();
     let starts = |prefix: &str| text::starts_with_ignore_case(&tx.description, prefix);
     let is = |value: &str, wanted: &str| text::equals_ignore_case(value, wanted);
     let mut methods = Vec::new();
     if tx.is_qris
         || flag("isQris")
-        || is(&field("f1"), "QRD01")
+        || is(&hive_code, "QRD01")
         || is(&code, "QRD01")
         || is(&paid_by, "QRIS")
         || starts("QRIS")
@@ -605,8 +643,8 @@ fn methods(tx: &Transaction, payload: Option<&Obj>) -> Vec<&'static str> {
         methods.push("TRANSFER");
     }
     if tx.card_last4.is_some()
-        || !text::is_blank(&field("cardLast4"))
-        || !text::is_blank(&field("cardMask"))
+        || !text::is_blank(&text_field("cardLast4"))
+        || !text::is_blank(&text_field("cardMask"))
         || ["Visa Debit", "Credit Card", "Card"].contains(&paid_by.as_str())
         || ["PSD02", "PSD02-R"].contains(&code.as_str())
     {
@@ -672,7 +710,7 @@ fn category_origin(tx: &Transaction, s: &Snapshot) -> (Option<String>, Option<St
                 .or_else(|| r.strip_prefix(MERCHANT_REASON_PREFIX))
         })
         .map(|r| text::trim(r).to_string());
-    if !tx.is_expense() {
+    if !tx.is_expense() && !tx.is_income() {
         return (None, sentence);
     }
     let sure = |label: &str, percent: Option<i32>| {
@@ -791,9 +829,6 @@ pub fn record(tx: &Transaction, s: &Snapshot, today: i64) -> Value {
     let payload = payload.as_ref();
     let title = title(tx);
     let tags = tags(tx);
-    let moved = tags
-        .iter()
-        .any(|(k, _)| matches!(k, TagKind::Reversed | TagKind::Refund | TagKind::Transfer));
     let field = |name: &str| payload.and_then(|p| detail_text(p, name));
     let array = |name: &str| {
         payload
@@ -888,7 +923,7 @@ pub fn record(tx: &Transaction, s: &Snapshot, today: i64) -> Value {
         "title": title,
         "tags": tags.iter().map(|(k, l)| json!({ "kind": k.name(), "label": l })).collect::<Vec<_>>(),
         "amount": amount(tx),
-        "tone": tone(tx, &tags),
+        "tone": tone(tx),
         "time": clock(tx.occurred_at),
         "date": date_time(tx.occurred_at),
         "day": iso_day(tx.occurred_at),
@@ -901,7 +936,7 @@ pub fn record(tx: &Transaction, s: &Snapshot, today: i64) -> Value {
         "expense": tx.is_expense(),
         "income": tx.is_income(),
         "category": category,
-        "moved": moved,
+        "moved": moved_money(tx),
         "manual": tx.classification_is_manual,
         "caption": caption,
         "reason": reason,
@@ -1004,10 +1039,11 @@ pub fn month(
     let before: i64 = category_totals(transactions, &previous, kind)
         .values()
         .sum();
-    let mut slices: Vec<(&str, i64, Vec<&str>)> = sorted
+    // Name, amount, the categories it stands for, and whether it is the merged rest.
+    let mut slices: Vec<(&str, i64, Vec<&str>, bool)> = sorted
         .iter()
         .take(7)
-        .map(|&(name, amount)| (name, amount, vec![name]))
+        .map(|&(name, amount)| (name, amount, vec![name], false))
         .collect();
     if sorted.len() > 7 {
         let rest = &sorted[7..];
@@ -1015,6 +1051,7 @@ pub fn month(
             "Others",
             rest.iter().map(|c| c.1).sum(),
             rest.iter().map(|c| c.0).collect(),
+            true,
         ));
     }
     let shares = percentages(&slices.iter().map(|s| s.1).collect::<Vec<_>>());
@@ -1025,12 +1062,12 @@ pub fn month(
         "totalMinor": total,
         "all": sorted.iter().map(|(name, minor)| json!({ "name": name, "minor": minor })).collect::<Vec<_>>(),
         "delta": (before > 0).then(|| (total - before) as f64 / before as f64 * 100.0),
-        "slices": slices.iter().zip(shares).map(|((name, minor, categories), percent)| json!({
+        "slices": slices.iter().zip(shares).map(|((name, minor, categories, other), percent)| json!({
             "name": name,
             "minor": minor,
             "amount": rupiah(*minor),
             "percent": percent,
-            "other": sorted.len() > 7 && *name == "Others" && categories.len() == sorted.len() - 7,
+            "other": other,
             "categories": categories,
         })).collect::<Vec<_>>(),
     }))
@@ -1061,7 +1098,7 @@ mod tests {
                 "QRIS: CIRCLE K",
                 r#"{"isQris":true,"localized":"CIRCLE K - JAK0922 - QRIS","counterpart":"Bank BCA"}"#
             )),
-            "Circle K - Jak0922"
+            "Circle K"
         );
         assert_eq!(
             title(&tx(

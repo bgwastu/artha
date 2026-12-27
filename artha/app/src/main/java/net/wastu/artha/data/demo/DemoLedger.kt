@@ -23,7 +23,7 @@ object DemoLedger {
 
     data class Data(val transactions: List<UnifiedTransaction>, val labels: List<ImportedLabels>)
 
-    /** Weighted merchants; [perDay] is the chance of a visit on a day the shop's [days] allow. */
+    /** Weighted merchants; [perDay] is the chance of a visit on a day the shop opens. */
     private class Shop(
         val names: List<String>, val provider: Provider, val category: String,
         val minRp: Int, val maxRp: Int, val perDay: Double,
@@ -85,11 +85,17 @@ object DemoLedger {
             category: String?, payload: String = "{}", qris: Boolean = false,
         ) {
             val at = date.atTime(hour, rnd.nextInt(60), rnd.nextInt(60)).atZone(zone).toInstant()
-            if (at.isAfter(now) || date.isBefore(start)) return
+            if (at.isAfter(now)) return
             val tx = UnifiedTransaction(
                 provider = provider, providerTransactionId = "demo-${rows.size}", direction = direction,
                 money = Money(rupiah * 100), occurredAt = at, description = description,
-                rawPayload = if (provider == Provider.JAGO) payload else walletPayload(provider, direction, rupiah * 100, at), isQris = qris, category = category, classificationIsManual = category != null,
+                // The ledger keeps only the payload, so the QRIS flag has to be in it.
+                rawPayload = when {
+                    provider != Provider.JAGO -> walletPayload(provider, direction, rupiah * 100, at)
+                    qris -> """{"isQris":true}"""
+                    else -> payload
+                },
+                isQris = qris, category = category, classificationIsManual = category != null,
             )
             rows += tx
             // The newest rows stay unlabelled so the demo AI visibly categorizes them on first open.
@@ -106,7 +112,7 @@ object DemoLedger {
             val lastDay = date.lengthOfMonth()
             val month = date.monthValue
 
-            if (dom == minOf(25, lastDay)) {
+            if (dom == 25) {
                 if (month == 1) salary += 750_000 // yearly raise
                 add(date, 9, Provider.JAGO, Direction.CREDIT, salary + rnd.nextInt(3) * 25_000L, "Gaji PT Cakrawala Digital", "Salary")
                 add(date, 10, Provider.JAGO, Direction.DEBIT, 3_000_000, "Pocket Transfer: Dana Darurat", null, """{"code":"SAD01"}""")

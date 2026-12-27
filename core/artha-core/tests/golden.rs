@@ -253,11 +253,10 @@ fn pull(mirror: &mut Mirror, hub: &Hub) -> Vec<Step> {
     }
 }
 
-#[test]
-fn pulling_from_a_worker_shows_what_the_app_shows() {
-    let fixture = load(fixture("demo.json"));
+/// The demo fixture as the Worker would hold it: every item sealed with the test key.
+fn sealed_demo(fixture: &Value) -> (SyncKey, Vec<Record>) {
     let key = SyncKey::new("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
-    let records: Vec<Record> = items(&fixture)
+    let records = items(fixture)
         .iter()
         .enumerate()
         .map(|(n, item)| {
@@ -268,6 +267,13 @@ fn pulling_from_a_worker_shows_what_the_app_shows() {
             )
         })
         .collect();
+    (key, records)
+}
+
+#[test]
+fn pulling_from_a_worker_shows_what_the_app_shows() {
+    let fixture = load(fixture("demo.json"));
+    let (key, records) = sealed_demo(&fixture);
     let mut hub = Hub {
         epoch: "one".into(),
         records: records[..100].to_vec(),
@@ -343,18 +349,7 @@ fn worker_failures_read_like_the_app() {
 /// The web app saves a change and shows it; a newer copy on the Worker wins over an older edit.
 #[test]
 fn edits_made_here_reach_the_worker() {
-    let key = SyncKey::new("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8").unwrap();
-    let records: Vec<Record> = items(&load(fixture("demo.json")))
-        .iter()
-        .enumerate()
-        .map(|(n, item)| {
-            sync::seal_item(
-                &key,
-                item,
-                (n as u128).to_le_bytes()[..12].try_into().unwrap(),
-            )
-        })
-        .collect();
+    let (key, records) = sealed_demo(&load(fixture("demo.json")));
     let hub = Hub {
         epoch: "one".into(),
         records,

@@ -34,7 +34,7 @@ data class GojekFlashRecord(val millis: Long?, val result: String)
 class ProviderPreferences(context: Context, private val pinCipher: PinCipher = KeystorePinCipher()) {
     private val preferences = context.getSharedPreferences("provider_visibility", Context.MODE_PRIVATE)
 
-    /** Outcome of the last invisible GoPay flash, so sleep-time syncs stay observable in the UI. */
+    /** Outcome of the last invisible GoPay flash, shown on the provider screen. */
     private val _gojekFlash = MutableStateFlow(
         GojekFlashRecord(preferences.getLong("GOJEK_flash_ms", 0L).takeIf { it > 0L },
             preferences.getString("GOJEK_flash_result", null).orEmpty()))
@@ -43,18 +43,6 @@ class ProviderPreferences(context: Context, private val pinCipher: PinCipher = K
     fun recordGojekFlash(result: String, now: Long = System.currentTimeMillis()) {
         preferences.edit { putLong("GOJEK_flash_ms", now).putString("GOJEK_flash_result", result) }
         _gojekFlash.value = GojekFlashRecord(now, result)
-    }
-    init {
-        // A PIN saved in plain text by an older version is sealed right away rather than on the next sync.
-        if (preferences.getString(PIN_LEGACY_KEY, null) != null && getJagoPin() != null) ArthaLog.i("ProviderPrefs", "sealed the saved Bank Jago PIN with the Keystore")
-        val obsoleteKeys = preferences.all.keys.filter { it.startsWith("TOKOPEDIA") }
-        if (obsoleteKeys.isNotEmpty()) {
-            preferences.edit {
-                for (key in obsoleteKeys) {
-                    remove(key)
-                }
-            }
-        }
     }
     private val _enabled = MutableStateFlow(Provider.entries.filter { preferences.getBoolean(it.name, true) }.toSet())
     val enabled = _enabled.asStateFlow()
@@ -188,6 +176,8 @@ class ProviderPreferences(context: Context, private val pinCipher: PinCipher = K
             pinCipher.decrypt(token)?.let { return it }
             // The key is gone, so the token can never be opened again: drop it and ask for the PIN anew.
             preferences.edit { remove(PIN_SEALED_KEY); remove("JAGO_pin_check") }
+            _jagoPinSet.value = isJagoPinSet()
+            _jagoPinCheck.value = JagoPinCheck()
             return null
         }
         val legacy = preferences.getString(PIN_LEGACY_KEY, null)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -207,6 +197,20 @@ class ProviderPreferences(context: Context, private val pinCipher: PinCipher = K
     private val _jagoPinSet = MutableStateFlow(isJagoPinSet())
     /** Whether Bank Jago's background PIN is set; without it Jago only syncs when opened. */
     val jagoPinSet = _jagoPinSet.asStateFlow()
+
+    // Runs after the PIN flows exist, since reading the PIN can update them.
+    init {
+        // A PIN saved in plain text by an older version is sealed right away rather than on the next sync.
+        if (preferences.getString(PIN_LEGACY_KEY, null) != null && getJagoPin() != null) ArthaLog.i("ProviderPrefs", "sealed the saved Bank Jago PIN with the Keystore")
+        val obsoleteKeys = preferences.all.keys.filter { it.startsWith("TOKOPEDIA") }
+        if (obsoleteKeys.isNotEmpty()) {
+            preferences.edit {
+                for (key in obsoleteKeys) {
+                    remove(key)
+                }
+            }
+        }
+    }
 
     fun setJagoPin(pin: String?) {
         val next = pin?.trim()?.takeIf { it.isNotEmpty() }

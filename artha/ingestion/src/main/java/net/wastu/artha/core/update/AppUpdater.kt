@@ -5,6 +5,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import net.wastu.artha.core.log.ArthaLog
+import net.wastu.artha.core.model.toLowerHex
 import androidx.core.content.edit
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.ByteArrayOutputStream
@@ -33,7 +34,7 @@ sealed interface UpdateState {
     data class Ready(val versionName: String) : UpdateState
     data class Installing(val versionName: String) : UpdateState
     /** Android asked the user to confirm the install. */
-    data class WaitingForConfirmation(val versionName: String) : UpdateState
+    data object WaitingForConfirmation : UpdateState
     data class Failed(val message: String) : UpdateState
 }
 
@@ -175,7 +176,7 @@ class AppUpdater(
             connection.disconnect()
         }
         if (received != asset.size) throw IOException("Download stopped early")
-        if (digest.digest().toHex() != asset.sha256) throw IOException("Download does not match its checksum")
+        if (digest.digest().toLowerHex() != asset.sha256) throw IOException("Download does not match its checksum")
         verifyPackage(partial, release)
         if (!partial.renameTo(target)) throw IOException("Could not keep the download")
         return target
@@ -225,17 +226,18 @@ class AppUpdater(
                 readTimeout = TIMEOUT_MS
                 setRequestProperty("User-Agent", "Artha-Updater")
             }
-            when (val code = connection.responseCode) {
-                in 300..399 -> {
-                    val location = connection.getHeaderField("Location") ?: throw IOException("Redirect without a location")
-                    connection.disconnect()
-                    current = URL(current, location)
+            var keep = false
+            try {
+                when (val code = connection.responseCode) {
+                    in 300..399 -> current = URL(current, connection.getHeaderField("Location") ?: throw IOException("Redirect without a location"))
+                    200 -> {
+                        keep = true
+                        return connection
+                    }
+                    else -> throw IOException(if (code == 404) "No release published yet" else "GitHub answered $code")
                 }
-                200 -> return connection
-                else -> {
-                    connection.disconnect()
-                    throw IOException(if (code == 404) "No release published yet" else "GitHub answered $code")
-                }
+            } finally {
+                if (!keep) connection.disconnect()
             }
         }
         throw IOException("Too many redirects")
@@ -262,12 +264,10 @@ class AppUpdater(
                     digest.update(buffer, 0, read)
                 }
             }
-            return digest.digest().toHex()
+            return digest.digest().toLowerHex()
         }
 
-        fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
-
-        fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+        fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toLowerHex()
 
         /** Reads at most [limit] bytes; a manifest is tiny, so anything bigger is not one. */
         fun InputStream.readNBytesCompat(limit: Int): ByteArray {

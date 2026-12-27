@@ -178,7 +178,7 @@ private fun ColumnScope.ReviewNote(item: ReviewItem, onSave: (String) -> Unit) {
         TextButton(onClick = { open = true }, modifier = Modifier.align(Alignment.Start)) {
             Icon(Icons.Default.EditNote, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text(if (draft.isBlank()) "Add note for AI" else "Edit note")
+            Text("Add note for AI")
         }
         return
     }

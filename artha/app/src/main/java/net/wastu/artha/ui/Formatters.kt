@@ -1,6 +1,5 @@
 package net.wastu.artha.ui
 
-import java.math.BigInteger
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -8,13 +7,11 @@ import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.Money
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMoney
 
 private val TransactionDateFormatter: DateTimeFormatter = DateTimeFormatter
     .ofPattern("d MMM yyyy, HH:mm", Locale.US)
     .withZone(AccountingTime.zone)
-
-fun formatMoney(money: Money): String = net.wastu.artha.core.model.formatMoney(money)
-fun formatMinorAmount(amountMinor: BigInteger, currencyCode: String = "IDR"): String = net.wastu.artha.core.model.formatMinorAmount(amountMinor, currencyCode)
 
 fun formatDate(instant: Instant): String = TransactionDateFormatter.format(instant)
 

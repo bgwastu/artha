@@ -99,12 +99,6 @@ fn android_number(n: &Number) -> String {
 }
 
 /// `JSONObject.quote`: escapes '/' and control characters, nothing else.
-pub fn quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    quote_into(&mut out, text);
-    out
-}
-
 fn quote_into(out: &mut String, text: &str) {
     out.push('"');
     for c in text.chars() {

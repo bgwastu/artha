@@ -45,7 +45,6 @@ import java.util.Locale
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.UnifiedTransaction
 import net.wastu.artha.core.model.iconRes
-import net.wastu.artha.data.attention.AttentionAction
 import net.wastu.artha.data.attention.forSource
 import net.wastu.artha.data.providers.AccountStatus
 import net.wastu.artha.data.providers.GojekFlashRecord
@@ -141,11 +140,7 @@ private fun SourcePageContent(
         if (allTransactions.isNotEmpty()) countExpenses(allTransactions, provider) else providerCounts[provider] ?: 0
     }
 
-    AttentionCards(rememberAttentionItems().forSource(provider)) { action ->
-        when (action) {
-            AttentionAction.SET_JAGO_PIN -> pinDialogOpen = true
-        }
-    }
+    AttentionCards(rememberAttentionItems().forSource(provider)) { pinDialogOpen = true }
     SourceStatusSection(provider, diagnostic, importEnabled, importing, busy, onImport)
     SourceHistorySection(diagnostic, coverage, expenseCount)
     if (provider == Provider.GOJEK) GojekSection(flash)
@@ -252,18 +247,10 @@ private fun SourceHistorySection(diagnostic: ProviderDiagnostic?, coverage: Sour
 
 /** "5 Nov to 9 Nov", a single day, or null when nothing has been saved yet. */
 private fun coverageText(coverage: SourceCoverage?): String? {
-    val early = coverage?.earliest
-    val late = coverage?.latest
-    return when {
-        early != null && late != null -> {
-            val from = formatSavedDay(early)
-            val to = formatSavedDay(late)
-            if (from == to) from else "$from to $to"
-        }
-        late != null -> formatSavedDay(late)
-        early != null -> formatSavedDay(early)
-        else -> null
-    }
+    if (coverage == null) return null
+    val from = formatSavedDay(coverage.earliest)
+    val to = formatSavedDay(coverage.latest)
+    return if (from == to) from else "$from to $to"
 }
 
 @Composable

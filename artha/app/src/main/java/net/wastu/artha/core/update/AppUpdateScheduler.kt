@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import net.wastu.artha.ArthaApplication
+import net.wastu.artha.BuildConfig
 
 class AppUpdateJobService : JobService() {
     private var job = Job()
@@ -20,6 +21,7 @@ class AppUpdateJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val app = applicationContext as? ArthaApplication ?: return false
         val jobParams = params ?: return false
+        if (BuildConfig.DEMO) return false
         val scope = CoroutineScope(Dispatchers.IO + job)
         scope.launch {
             try {
@@ -32,9 +34,9 @@ class AppUpdateJobService : JobService() {
                 throw e
             } catch (e: Exception) {
                 ArthaLog.w("AppUpdateJob", "Update check failed", e)
-            } finally {
-                jobFinished(jobParams, false)
             }
+            // Not in a finally block: a job Android stopped has already been taken back.
+            jobFinished(jobParams, false)
         }
         return true
     }

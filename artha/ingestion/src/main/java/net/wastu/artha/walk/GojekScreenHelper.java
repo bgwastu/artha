@@ -90,7 +90,6 @@ public final class GojekScreenHelper {
             case "dump": return "ok " + dump();
             case "tap": return run("input", "-d", id(), "tap", cmd[1], cmd[2]);
             case "swipe": return run("input", "-d", id(), "swipe", cmd[1], cmd[2], cmd[3], cmd[4], cmd[5]);
-            case "key": return run("input", "-d", id(), "keyevent", cmd[1]);
             case "back": return run("input", "-d", id(), "keyevent", "4");
             case "quit": return "ok";
             default: return "err unknown command";

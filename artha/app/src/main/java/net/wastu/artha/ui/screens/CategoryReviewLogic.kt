@@ -16,7 +16,6 @@ import net.wastu.artha.data.analysis.attentionSource
 import net.wastu.artha.data.analysis.categoryReasonText
 import net.wastu.artha.data.analysis.categorySource
 import net.wastu.artha.data.analysis.inMonth
-import net.wastu.artha.data.analysis.merchantKey
 import net.wastu.artha.ui.formatDate
 import net.wastu.artha.ui.formatTime
 import net.wastu.artha.ui.paymentRowAmount
@@ -41,7 +40,7 @@ internal fun transactionMerchant(tx: UnifiedTransaction): String {
 }
 
 internal fun txMerchantKey(tx: UnifiedTransaction): String {
-    val key = merchantKey(tx)
+    val key = MerchantMemory.merchantKey(tx)
     if (!key.isNullOrBlank()) return key
     val desc = tx.description.lowercase(Locale.ROOT).trim()
     return desc.ifBlank { tx.key }
@@ -159,7 +158,7 @@ internal fun buildMonthGroups(
     month: YearMonth,
     type: TransactionType,
 ): List<MerchantGroup> = rows
-    .filter { it.type == type && it.money.currencyCode == "IDR" && inMonth(it, month) }
+    .filter { it.isConfirmed && it.type == type && it.money.currencyCode == "IDR" && inMonth(it, month) }
     .groupBy { txMerchantKey(it) }
     .values
     .map { txs ->

@@ -162,7 +162,7 @@ class ShopeeOrderReader(private val files: RootFileReader) {
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 listFailed = true
-                foodListAccessChallenge = isShopeeFoodAccessChallenge(error)
+                foodListAccessChallenge = isShopeeAccessChallenge(error)
                 foodNetworkUnavailable = isTransientNetworkError(error)
                 if (!foodNetworkUnavailable && !foodListAccessChallenge) rows.issue(error)
                 break
@@ -200,7 +200,7 @@ class ShopeeOrderReader(private val files: RootFileReader) {
                         ), search = true)
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Exception) {
-                        if (!isShopeeFoodAccessChallenge(error)) issues += error
+                        if (!isShopeeAccessChallenge(error)) issues += error
                         break
                     }
                     for (index in 0 until response.orders.length()) {
@@ -218,7 +218,7 @@ class ShopeeOrderReader(private val files: RootFileReader) {
                 searchRows to issues
             }
             for (result in searches) result.fold(onSuccess = { (found, issues) ->
-                issues.filterNot(::isShopeeFoodAccessChallenge).forEach(rows::issue)
+                issues.filterNot(::isShopeeAccessChallenge).forEach(rows::issue)
                 found.forEach { row -> collect(JSONArray().put(row), food = true, food, rows) }
             }, onFailure = { rows.issue(it as Exception) })
         } else {
@@ -245,7 +245,7 @@ class ShopeeOrderReader(private val files: RootFileReader) {
                         }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (error: Exception) {
-                        if (!isShopeeFoodAccessChallenge(error)) issues += error
+                        if (!isShopeeAccessChallenge(error)) issues += error
                     }
                 }
             }
@@ -287,7 +287,7 @@ class ShopeeOrderReader(private val files: RootFileReader) {
             Triple(charge, refunds, issues)
         }
         for (result in foods) result.fold(onSuccess = { (charge, refunds, issues) ->
-            issues.filterNot(::isShopeeFoodAccessChallenge).forEach(rows::issue)
+            issues.filterNot(::isShopeeAccessChallenge).forEach(rows::issue)
             charge?.let { add(it, identities, rows) }
             refunds.forEach { add(it, identities, rows) }
         }, onFailure = { rows.issue(it as Exception) })
@@ -324,7 +324,7 @@ class ShopeeOrderReader(private val files: RootFileReader) {
                 if (pageData.orders.length() == 0) break
                 for (i in 0 until pageData.orders.length()) {
                     val item = pageData.orders.optJSONObject(i) ?: continue
-                    val orderId = item.optString("order_id").ifBlank { item.optString("orderId") }
+                    val orderId = item.optText("order_id").ifBlank { item.optText("orderId") }
                     if (orderId.isNotBlank()) digital[orderId] = item
                 }
                 val nextTime = pageData.nextCreateTime
@@ -477,7 +477,7 @@ class ShopeeOrderReader(private val files: RootFileReader) {
 
     private fun foodOrderStub(orderId: String, detail: JSONObject): JSONObject {
         val order = detail.optJSONObject("order")
-        val id = order?.optString("id")?.takeIf { it.isNotBlank() } ?: orderId
+        val id = order?.optText("id")?.takeIf { it.isNotBlank() } ?: orderId
         val stub = JSONObject().put("id", id)
         order?.optJSONObject("store")?.let { stub.put("store", it) }
         order?.optJSONArray("items")?.let { stub.put("items", it) }

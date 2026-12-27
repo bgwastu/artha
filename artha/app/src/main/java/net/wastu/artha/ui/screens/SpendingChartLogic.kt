@@ -15,35 +15,15 @@ object SpendingChartLogic {
 
     /** Top categories by spend, with remaining categories merged into "Others". */
     fun categorySlices(analysis: MonthSpendingAnalysis): List<Slice> {
-        val nonZero = analysis.categories.filter { it.amountMinor > 0 }
-        if (nonZero.isEmpty()) return emptyList()
-
-        val sorted = nonZero.sortedByDescending { it.amountMinor }
-        val rawList: List<Triple<String, Long, Set<String>>> = if (sorted.size <= 7) {
-            sorted.map { Triple(it.label, it.amountMinor, setOf(it.label)) }
-        } else {
-            val kept = sorted.take(7)
-            val restCategories = sorted.drop(7)
-            val rest = restCategories.sumOf { it.amountMinor }
-            if (rest > 0) {
-                kept.map { Triple(it.label, it.amountMinor, setOf(it.label)) } +
-                    Triple("Others", rest, restCategories.map { it.label }.toSet())
-            } else {
-                kept.map { Triple(it.label, it.amountMinor, setOf(it.label)) }
-            }
-        }
-
-        val amounts = rawList.map { it.second }
-        val percentages = calculatePercentages(amounts)
-        return rawList.mapIndexed { index, (name, amount, cats) ->
-            Slice(
-                name = name,
-                amountMinor = amount,
-                percent = percentages[index],
-                isOther = name == "Others",
-                categories = cats,
-            )
-        }
+        val sorted = analysis.categories.filter { it.amountMinor > 0 }.sortedByDescending { it.amountMinor }
+        val named = sorted.take(7).map { Slice(it.label, it.amountMinor, percent = 0) }
+        val rest = sorted.drop(7)
+        val others = if (rest.isEmpty()) null else Slice(
+            "Others", rest.sumOf { it.amountMinor }, percent = 0, isOther = true, categories = rest.map { it.label }.toSet(),
+        )
+        val slices = named + listOfNotNull(others)
+        val percentages = calculatePercentages(slices.map { it.amountMinor })
+        return slices.mapIndexed { index, slice -> slice.copy(percent = percentages[index]) }
     }
 
     /**

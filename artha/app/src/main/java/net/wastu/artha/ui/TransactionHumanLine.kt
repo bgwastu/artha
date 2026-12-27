@@ -2,14 +2,13 @@ package net.wastu.artha.ui
 
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.data.analysis.MerchantMemory
 import net.wastu.artha.data.ingestion.optText
 import org.json.JSONArray
 import org.json.JSONObject
 
 private const val HUMAN_LINE_SEP = " - "
-private val qrisSuffix = Regex("(?i)\\s*-\\s*qr?is\\s*$")
-private val terminalNumberSuffix = Regex("\\s+[a-z]{0,3}\\d{3,6}\\s*$")
-private val reversalMarker = Regex("(?i)\\s*\\(Reversed\\)\\s*")
+private val acquirerBanks = setOf("bank bca", "bank mandiri", "bank bni", "bank bri", "bsi", "bank syariah", "bank syariah indonesia", "bank jago")
 private val leadingLabel = Regex("(?i)^([^:]+):\\s+")
 private val dashSeparator = Regex("\\s*-\\s*")
 
@@ -71,38 +70,22 @@ private fun qrisMerchantHint(payload: JSONObject): String? {
     val localized = payload.optText("localized").trim()
     if (localized.isBlank()) return null
     val cleaned = localized
-        .replace(qrisSuffix, "")
-        .replace(terminalNumberSuffix, "")
+        .replace(MerchantMemory.qrisSuffix, "")
+        .replace(MerchantMemory.terminalNumberSuffix, "")
         .trim()
     if (cleaned.isBlank() || usableMerchant(cleaned) == null) return null
     // Uppercase descriptors (e.g. "WEI QIANG", "CIRCLE K - JAK0922") read better title-cased;
     // mixed-case strings (e.g. "Dunia Kedol") keep their stored casing.
     val titled = if (cleaned == cleaned.uppercase()) {
-        cleaned.lowercase().split(" - ").joinToString(" - ") { part ->
-            part.split(" ").joinToString(" ") { w ->
-                if (w.length <= 3 && w.all { ch -> ch.isDigit() }) w
-                else w.lowercase().replaceFirstChar { if (it.isLowerCase()) it.uppercaseChar() else it }
-            }
-        }
+        cleaned.lowercase().split(" ").joinToString(" ") { it.replaceFirstChar(Char::uppercaseChar) }
     } else cleaned
     // The acquirer's own name, if it is the only remaining term, is not a merchant either.
-    val lowered = titled.lowercase()
-    val isAcquirerOnly = listOf("bank bca", "bank mandiri", "bank bni", "bank bri", "bsi", "bank syariah", "bank jago")
-        .any { lowered.startsWith(it) || lowered.endsWith(it) }
-    if (isAcquirerOnly) return null
+    if (titled.lowercase().trim(' ', '-') in acquirerBanks) return null
     return titled
 }
 
 /** Values promoters stored as merchant evidence but that describe nothing are not titles. */
-private fun usableMerchant(raw: String): String? {
-    val trimmed = raw.trim()
-    if (trimmed.isBlank()) return null
-    if (trimmed.contains("••")) return null
-    if (trimmed.contains("Generic Jago payment", ignoreCase = true)) return null
-    if (trimmed.contains("Gopay Tabungan Transaction", ignoreCase = true)) return null
-    if (trimmed.equals("GoPay", ignoreCase = true) || trimmed.equals("GOPAY_SAVINGS_TRANSACTION", ignoreCase = true)) return null
-    return trimmed
-}
+private fun usableMerchant(raw: String): String? = raw.trim().takeUnless(MerchantMemory::isUnusableMerchant)
 
 private fun primaryItemLabel(items: JSONArray?): String {
     if (items == null || items.length() == 0) return ""
@@ -115,7 +98,7 @@ private fun primaryItemLabel(items: JSONArray?): String {
 private fun normalizeHumanLine(text: String): String {
     var line = text.trim()
     if (line.isBlank()) return ""
-    line = line.replace(reversalMarker, "").trim()
+    line = line.replace(MerchantMemory.reversalMarker, "").trim()
     // Rows saved by older versions joined their parts with a dot; read them with the same dash as everything else.
     line = line.replace('·', '-').replace('•', '-')
     line = line.replace(leadingLabel, "$1$HUMAN_LINE_SEP")

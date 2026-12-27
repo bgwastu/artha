@@ -59,8 +59,8 @@ fn clean(raw: &str) -> String {
         }
     }
 
-    // A terminal number such as " JAK0922". ASCII lowercasing keeps the byte offsets.
-    let kept = view::strip_terminal_number(&text.to_ascii_lowercase()).len();
+    // A terminal number such as " JAK0922".
+    let kept = view::strip_terminal_number(&text).len();
     text.truncate(kept);
     let text = text
         .split(is_space)
@@ -139,7 +139,7 @@ fn used<'a>(tx: &'a Transaction, s: &'a Snapshot) -> Option<&'a str> {
 /// The AI was 90% sure or less, or gave up.
 fn needs_review(tx: &Transaction, s: &Snapshot) -> bool {
     let key = tx.key();
-    tx.is_expense()
+    (tx.is_expense() || tx.is_income())
         && !tx.classification_is_manual
         && !s.manual_categories.contains(&key)
         && s.ai_records.get(&key).is_some_and(|r| {

@@ -40,18 +40,6 @@ class RootFileReader(val context: Context) {
         ?: throw ProviderReadException(AccountStatus.ERROR, "Provider file missing. Open its app to populate local history.")
 
     /**
-     * Copies one validated provider file into Artha's private sandbox as root, so callers read it
-     * once without base64 copies or content re-reads. The returned file belongs to the caller: it
-     * must be deleted after use. Null when the source file does not exist.
-     */
-    suspend fun copyToSandbox(path: String): File? = withContext(Dispatchers.IO) {
-        validate(path)
-        coroutineContext.ensureActive()
-        val size = signatures(listOf(path))[path].sizeOf()
-        copyToSandbox(path, sandboxFile(path), size)
-    }
-
-    /**
      * Reads small provider files through one shell base64 batch. Larger files are copied to the
      * sandbox and read from there, so their bytes are never held in three in-memory copies.
      */
@@ -103,7 +91,7 @@ class RootFileReader(val context: Context) {
 
     suspend fun lastModifiedMillis(path: String): Long? = withContext(Dispatchers.IO) {
         validate(path)
-        Shell.Builder.create().setContext(context).setTimeout(10).build("su", "-M", "-c", "/system/bin/sh").use { shell ->
+        rootShell(10).use { shell ->
             if (!shell.isRoot) return@withContext null
             val output = mutableListOf<String>()
             val result = shell.newJob().to(output).add("if [ -f '$path' ]; then stat -c %Y '$path'; else echo MISSING; fi").exec()
@@ -117,7 +105,7 @@ class RootFileReader(val context: Context) {
 
     suspend fun list(dir: String): List<String> = withContext(Dispatchers.IO) {
         validate(dir)
-        Shell.Builder.create().setContext(context).setTimeout(15).build("su", "-M", "-c", "/system/bin/sh").use { shell ->
+        rootShell(15).use { shell ->
             check(shell.isRoot) { "Root access unavailable" }
             val result = shell.newJob().to(mutableListOf<String>(), mutableListOf<String>()).add("ls '$dir'").exec()
             check(result.isSuccess) { "Provider cache missing. Open its app to populate history." }
@@ -130,7 +118,7 @@ class RootFileReader(val context: Context) {
         check(Process.myUserHandle() == UserHandle.getUserHandleForUid(0)) { "Provider imports currently support the primary Android profile only." }
         coroutineContext.ensureActive()
         try {
-            Shell.Builder.create().setContext(context).setTimeout(15).build("su", "-M", "-c", "/system/bin/sh").use { shell ->
+            rootShell(15).use { shell ->
                 if (!shell.isRoot) return@use null
                 val output = mutableListOf<String>()
                 val result = shell.newJob().to(output).add(command).exec()
@@ -205,18 +193,6 @@ class RootFileReader(val context: Context) {
         }
     }
 
-    /** Copies [destinations] as root into app-private files; returns the sources that were copied. */
-    private fun copyAll(destinations: Map<String, File>, totalBytes: Long): Set<String> {
-        rootShell(timeoutSeconds(totalBytes)).use { shell ->
-            if (!shell.isRoot) error("Root access unavailable")
-            val entries = destinations.entries.toList()
-            val output = mutableListOf<String>()
-            val result = shell.newJob().to(output).add(*copyCommands(entries).toTypedArray()).exec()
-            check(result.isSuccess) { "Unable to read provider snapshot" }
-            return copiedSources(output, entries)
-        }
-    }
-
     private fun copyCommands(entries: List<Map.Entry<String, File>>): List<String> {
         val uid = Process.myUid()
         return entries.mapIndexed { index, (source, destination) ->
@@ -233,10 +209,18 @@ class RootFileReader(val context: Context) {
         return entries.indices.filter { values[it] == "OK" }.mapTo(mutableSetOf()) { entries[it].key }
     }
 
+    /** Copies one file of [size] bytes as root into an app-private [destination]; null when the source is missing. */
     private suspend fun copyToSandbox(path: String, destination: File, size: Long?): File? {
         if (size == null) return null
         currentCoroutineContext().ensureActive()
-        copyAll(mapOf(path to destination), size)
+        val entries = mapOf(path to destination).entries.toList()
+        rootShell(timeoutSeconds(size)).use { shell ->
+            if (!shell.isRoot) error("Root access unavailable")
+            val output = mutableListOf<String>()
+            val result = shell.newJob().to(output).add(*copyCommands(entries).toTypedArray()).exec()
+            check(result.isSuccess) { "Unable to read provider snapshot" }
+            copiedSources(output, entries)
+        }
         return destination.takeIf { it.exists() }
     }
 
@@ -289,6 +273,16 @@ class RootFileReader(val context: Context) {
         }
         return File(directory, "snap-${UUID.randomUUID()}-${File(path).name}")
     }
+
+    /** True when [packageName] is installed; null when no root shell answered. */
+    suspend fun isPackageInstalled(packageName: String): Boolean? =
+        executeCommandWithOutput("pm path $packageName 2>/dev/null")?.any { it.startsWith("package:") }
+
+    /** True when an activity of [packageName] is resumed on the user's own display, so they have it open. */
+    suspend fun isResumedOnDisplay0(packageName: String): Boolean = executeCommandWithOutput(
+        "dumpsys activity activities | awk '/^Display #/ { d = \$2 } /topResumedActivity=/ && " +
+            "/${packageName.replace(".", "\\.")}/ && d == \"#0\" { n++ } END { print n + 0 }'",
+    )?.firstOrNull()?.trim()?.toIntOrNull()?.let { it > 0 } ?: false
 
     private fun rootShell(timeoutSeconds: Int) =
         Shell.Builder.create().setContext(context).setTimeout(timeoutSeconds.toLong()).build("su", "-M", "-c", "/system/bin/sh")

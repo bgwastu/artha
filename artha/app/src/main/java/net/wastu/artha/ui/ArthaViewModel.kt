@@ -9,13 +9,11 @@ import java.time.Clock
 import java.time.Instant
 import java.time.YearMonth
 import kotlinx.coroutines.*
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.*
 import net.wastu.artha.BuildConfig
 import net.wastu.artha.core.model.*
 import net.wastu.artha.core.root.*
 import net.wastu.artha.data.analysis.*
-import net.wastu.artha.data.analysis.UNCATEGORIZED_LABEL
 import net.wastu.artha.data.export.LedgerExportStorage
 import net.wastu.artha.data.export.LedgerJsonlExport
 import net.wastu.artha.data.export.LedgerJsonlImport
@@ -32,19 +30,16 @@ sealed interface LedgerState {
 
 enum class ImportMode { IDLE, AUTOMATIC, MANUAL }
 
-data class ImportFeedback(val sequence: Long, val provider: Provider?, val message: String, val failed: Boolean = false)
+data class ImportFeedback(val sequence: Long, val provider: Provider?, val message: String)
 
 /** Saved payment date range for one provider, measured on the resolved ledger rows the UI shows. */
-data class SourceCoverage(val earliest: Instant?, val latest: Instant?) {
-    init { require(earliest != null || latest != null) }
-}
+data class SourceCoverage(val earliest: Instant, val latest: Instant)
 
 /** Per-provider saved data coverage: pure so both the ViewModel and UI tests can use it. */
 internal fun sourceCoverage(rows: List<UnifiedTransaction>): Map<Provider, SourceCoverage> = rows
     .groupBy { it.provider }
     .mapValues { (_, providerRows) -> SourceCoverage(providerRows.minOf { it.occurredAt }, providerRows.maxOf { it.occurredAt }) }
 
-@OptIn(FlowPreview::class)
 class ArthaViewModel(
     private val rootAccess: RootAccess,
     private val ledger: () -> LedgerRepository,
@@ -65,11 +60,8 @@ class ArthaViewModel(
     private val categorize: (suspend (AiConfig, AnalysisSnapshot, List<CategoryCandidate>) -> Map<String, CategorySuggestion>)? = null,
     private val fromMemoryAction: (List<UnifiedTransaction>, AnalysisSnapshot) -> Map<String, CategorySuggestion> = AiCategorization::fromMemory,
     private val scopeKeysAction: (RecategorizeScope, List<UnifiedTransaction>, AnalysisSnapshot) -> Set<String> = AiCategorization::scopeKeys,
-    private val needsReviewAction: (UnifiedTransaction, AnalysisSnapshot) -> Boolean = ::needsReview,
-    private val merchantKeyProvider: (UnifiedTransaction) -> String? = ::merchantKey,
+    private val merchantKeyProvider: (UnifiedTransaction) -> String? = MerchantMemory::merchantKey,
 ) : ViewModel() {
-    private val _rootGate = MutableStateFlow(RootGateState.LOCKED)
-    val rootGate = _rootGate.asStateFlow()
     private val _ledgerState = MutableStateFlow<LedgerState>(LedgerState.Loading)
     val ledgerState = _ledgerState.asStateFlow()
     private val _ledgerLoadFailed = MutableStateFlow(false)
@@ -90,7 +82,9 @@ class ArthaViewModel(
     val dateRangeFilter = _dateRangeFilter.asStateFlow()
     private val _categoryFilter = MutableStateFlow<String?>(null)
     val categoryFilter = _categoryFilter.asStateFlow()
-    private val _categoryFilterSet = MutableStateFlow<Set<String>?>(null)
+    /** The analysis slice the Transactions tab was opened from: every category it stands for, for one type. */
+    private data class CategorySlice(val categories: Set<String>, val type: TransactionType)
+    private val _categorySlice = MutableStateFlow<CategorySlice?>(null)
     private var categoryReturnDates: Pair<Long?, Long?>? = null
     private var categoryDrillActive = false
     private val _targetDestination = MutableStateFlow<String?>(null)
@@ -105,6 +99,8 @@ class ArthaViewModel(
     val requestedImportProvider = _requestedImportProvider.asStateFlow()
     private val _importFeedback = MutableStateFlow<ImportFeedback?>(null)
     val importFeedback = _importFeedback.asStateFlow()
+    /** Sequence of the last feedback announced, so a recreated screen doesn't repeat it. */
+    var announcedImport = 0L
     private var importSequence = 0L
     val enabledProviders = preferences?.enabled ?: MutableStateFlow(Provider.entries.toSet()).asStateFlow()
     val importEnabled = preferences?.importEnabled ?: MutableStateFlow(Provider.entries.toSet()).asStateFlow()
@@ -115,11 +111,10 @@ class ArthaViewModel(
     private var ingestionJob: Job? = null
     private val categorizer = CategorizationEngine(
         viewModelScope, analysisStore, _reconciledCache, analysisSnapshot, clock, computationDispatcher, ioDispatcher,
-        categorize, fromMemoryAction, scopeKeysAction, needsReviewAction,
+        categorize, fromMemoryAction, scopeKeysAction,
     )
     val categoryProgress = categorizer.progress
     val categoryRunResults = categorizer.runResults
-    val categoryAutomation = categorizer.automation
 
     fun setTargetDestination(dest: String?) { _targetDestination.value = dest }
     fun setProviderEnabled(provider: Provider, enabled: Boolean) { preferences?.setEnabled(provider, enabled) }
@@ -127,12 +122,12 @@ class ArthaViewModel(
 
     fun suggestedExportFileName(): String = LedgerExportStorage.fileName(clock.instant())
 
-    suspend fun buildExportJsonl(): String = withContext(Dispatchers.IO) {
+    suspend fun buildExportJsonl(): String = withContext(ioDispatcher) {
         val raw = ledger().loadTransactions()
         LedgerJsonlExport.build(raw, analysisSnapshot.value, clock.instant())
     }
 
-    suspend fun importExportFile(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
+    suspend fun importExportFile(context: Context, uri: Uri) = withContext(ioDispatcher) {
         val body = context.contentResolver.openInputStream(uri)?.use { stream ->
             stream.readBytes().toString(Charsets.UTF_8)
         } ?: throw IllegalStateException("Unable to read the import file.")
@@ -158,12 +153,12 @@ class ArthaViewModel(
                 }.flowOn(computationDispatcher).catch { emit(SpendingState.Failed) }
                     .stateIn(this, SharingStarted.Eagerly, SpendingState.Loading)
                 launch {
-                    combine(state, enabledProviders, _dateRangeFilter, _categoryFilter, _categoryFilterSet) { projection, enabled, dates, category, categorySet ->
+                    combine(state, enabledProviders, _dateRangeFilter, _categorySlice) { projection, enabled, dates, slice ->
                         when (projection) {
-                            SpendingState.Loading -> if (hasSavedProjection) visibleLedger(_reconciledCache.value, enabled, dates, category, categorySet) else LedgerState.Loading
+                            SpendingState.Loading -> if (hasSavedProjection) visibleLedger(_reconciledCache.value, enabled, dates, slice) else LedgerState.Loading
                             SpendingState.Failed -> {
                                 _ledgerLoadFailed.value = true
-                                if (hasSavedProjection) visibleLedger(_reconciledCache.value, enabled, dates, category, categorySet) else LedgerState.Failed
+                                if (hasSavedProjection) visibleLedger(_reconciledCache.value, enabled, dates, slice) else LedgerState.Failed
                             }
                             is SpendingState.Ready -> {
                                 _ledgerLoadFailed.value = false
@@ -171,7 +166,7 @@ class ArthaViewModel(
                                 _providerCounts.value = projection.providerCounts
                                 _providerCoverage.value = sourceCoverage(projection.transactions)
                                 _reconciledCache.value = projection.transactions
-                                visibleLedger(projection.transactions, enabled, dates, category, categorySet)
+                                visibleLedger(projection.transactions, enabled, dates, slice)
                             }
                         }
                     }.flowOn(computationDispatcher).collect { _ledgerState.value = it }
@@ -186,6 +181,12 @@ class ArthaViewModel(
 
     /** Runs AI categorization for [scope] now, ahead of the automatic queue and regardless of failure back-off. */
     fun recategorize(scope: RecategorizeScope) = categorizer.recategorize(scope)
+
+    /** Re-categorizes the analysis slice the transaction list was opened from. */
+    fun recategorizeDrillDown() {
+        val slice = _categorySlice.value ?: return
+        recategorize(RecategorizeScope.CategoryInMonth(slice.categories, selectedMonth.value, slice.type))
+    }
 
     /** Payments a [recategorize] run for [scope] would touch, for confirmation dialogs. */
     fun recategorizeCount(scope: RecategorizeScope): Int = categorizer.count(scope)
@@ -203,23 +204,18 @@ class ArthaViewModel(
     /** Accepts [category] for a reviewed payment; it becomes the user's pick and teaches merchant memory. */
     fun confirmCategory(transaction: UnifiedTransaction, category: String, onComplete: (Result<Unit>) -> Unit) {
         setTransactionCategory(transaction, category) { result ->
-            if (result.isSuccess) {
-                viewModelScope.launch(ioDispatcher) {
-                    analysisStore?.clearCategoryFailures(listOf(transaction.key))
-                }
-                categorizer.userDecided(listOf(transaction.key))
-            }
+            if (result.isSuccess) categorizer.userDecided(listOf(transaction.key))
             onComplete(result)
         }
     }
 
-    /** Other non-manual payments from the same merchant whose category differs from [category]. */
-    fun merchantPeerCount(transaction: UnifiedTransaction, category: String): Int {
-        val targetKey = merchantKeyProvider(transaction) ?: return 0
+    /** Other non-manual payments of the same type from the same merchant whose category differs from [category]. */
+    private fun merchantPeers(transaction: UnifiedTransaction, category: String): List<UnifiedTransaction> {
+        val targetKey = merchantKeyProvider(transaction) ?: return emptyList()
         val snapshot = analysisSnapshot.value
-        return _reconciledCache.value.count { peer ->
+        return _reconciledCache.value.filter { peer ->
             peer.key != transaction.key &&
-                peer.isExpense &&
+                (peer.isExpense || peer.isIncome) && peer.type == transaction.type &&
                 !peer.classificationIsManual &&
                 peer.key !in snapshot.manualCategories &&
                 merchantKeyProvider(peer) == targetKey &&
@@ -227,45 +223,21 @@ class ArthaViewModel(
         }
     }
 
+    fun merchantPeerCount(transaction: UnifiedTransaction, category: String): Int = merchantPeers(transaction, category).size
+
     /** Applies [category] as the user's pick to those peers; reports how many changed. */
     fun applyToMerchant(transaction: UnifiedTransaction, category: String, onComplete: (Result<Int>) -> Unit) {
-        val targetKey = merchantKeyProvider(transaction)
-        if (targetKey == null) {
-            onComplete(Result.success(0))
-            return
-        }
-        val snapshot = analysisSnapshot.value
-        val peers = _reconciledCache.value.filter { peer ->
-            peer.key != transaction.key &&
-                peer.isExpense &&
-                !peer.classificationIsManual &&
-                peer.key !in snapshot.manualCategories &&
-                merchantKeyProvider(peer) == targetKey &&
-                (snapshot.categories[peer.key] ?: peer.category) != category
-        }
+        val peers = merchantPeers(transaction, category)
         if (peers.isEmpty()) {
             onComplete(Result.success(0))
             return
         }
-        viewModelScope.launch {
-            val result = withContext(ioDispatcher) {
-                try {
-                    val store = checkNotNull(analysisStore) { "Categories are unavailable" }
-                    for (peer in peers) {
-                        store.setClassification(peer.key, category, "", manual = true)
-                    }
-                    store.clearCategoryFailures(peers.map { it.key })
-                    Result.success(peers.size)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
-            if (result.isSuccess) {
-                categorizer.userDecided(peers.map { it.key })
-            }
+        storeWrite("Categories are unavailable", { result ->
+            if (result.isSuccess) categorizer.userDecided(peers.map { it.key })
             onComplete(result)
+        }) {
+            for (peer in peers) setClassification(peer.key, category, "", manual = true)
+            peers.size
         }
     }
 
@@ -273,19 +245,24 @@ class ArthaViewModel(
         rows: List<UnifiedTransaction>,
         enabled: Set<Provider>,
         dates: Pair<Long?, Long?>?,
-        category: String?,
-        categorySet: Set<String>? = _categoryFilterSet.value,
+        slice: CategorySlice?,
     ): LedgerState.Ready {
         val (start, end) = dates ?: (null to null)
         val endExclusive = end?.let(AccountingTime::dayAfter)
-        val activeSet = categorySet ?: category?.let { setOf(it) }
         return LedgerState.Ready(rows.filter { tx ->
             val millis = tx.occurredAt.toEpochMilli()
-            (activeSet != null || tx.provider in enabled) &&
-                (activeSet == null || ((tx.category ?: UNCATEGORIZED_LABEL) in activeSet && tx.type == _analysisType.value)) &&
-                (start == null || millis >= start) && (endExclusive == null || millis < endExclusive)
+            val inScope = if (slice == null) tx.provider in enabled else tx.isIn(slice)
+            inScope && (start == null || millis >= start) && (endExclusive == null || millis < endExclusive)
         })
     }
+
+    /** The same payments the analysis total counts: this type, in IDR. */
+    private fun UnifiedTransaction.isIn(slice: CategorySlice) =
+        (isExpense || isIncome) && type == slice.type && (category ?: UNCATEGORIZED_LABEL) in slice.categories
+
+    /** Whether [transaction] belongs to the open category drill-down, on any date. */
+    fun isInCategoryDrillDown(transaction: UnifiedTransaction): Boolean =
+        _categorySlice.value?.let { transaction.isIn(it) } == true
 
     fun retryLedger() {
         if (!hasSavedProjection) _ledgerState.value = LedgerState.Loading
@@ -313,12 +290,11 @@ class ArthaViewModel(
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 previous?.join()
-                _rootGate.value = RootGateState.CHECKING
-                val rootGranted = try { rootAccess.verify() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
-                val granted = BuildConfig.DEMO || rootGranted
-                _rootGate.value = if (granted) RootGateState.GRANTED else RootGateState.DENIED
+                // Demo builds have no sources to read, so they never ask for root.
+                val granted = BuildConfig.DEMO ||
+                    try { rootAccess.verify() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
                 if (!granted) {
-                    if (!automatic) _importFeedback.value = ImportFeedback(++importSequence, provider, "Root access is required to sync", true)
+                    if (!automatic) _importFeedback.value = ImportFeedback(++importSequence, provider, "Root access is required to sync")
                     return@launch
                 }
                 if (walk != null && !BuildConfig.DEMO) {
@@ -337,11 +313,11 @@ class ArthaViewModel(
                         preferences?.diagnostics?.value?.filterKeys { it in result }?.values?.any { it.accountStatus == AccountStatus.PARTIAL } == true -> "Imported available history"
                         else -> "Import complete"
                     }
-                    _importFeedback.value = ImportFeedback(++importSequence, provider, message, result.isEmpty() || failed == result.size)
+                    _importFeedback.value = ImportFeedback(++importSequence, provider, message)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) {
-                if (!automatic) _importFeedback.value = ImportFeedback(++importSequence, provider, "Import failed. Try again", true)
+                if (!automatic) _importFeedback.value = ImportFeedback(++importSequence, provider, "Import failed. Try again")
             }
             finally {
                 if (ingestionJob === coroutineContext[Job]) {
@@ -356,7 +332,7 @@ class ArthaViewModel(
 
     /** Demo builds have no sources to read, so a sync pauses briefly and stamps each source as freshly synced. */
     private suspend fun simulateDemoSync(provider: Provider?): Map<Provider, String> {
-        kotlinx.coroutines.delay(900)
+        delay(900)
         val targets = provider?.let { listOf(it) } ?: importEnabled.value.toList()
         return targets.associateWith { p ->
             val count = _providerCounts.value[p] ?: 0
@@ -366,16 +342,13 @@ class ArthaViewModel(
         }
     }
 
-    fun stopForegroundImports() {
-        if (ingestionJob?.isActive == true) {
-            ingestionJob?.cancel(); _rootGate.value = RootGateState.LOCKED
-        }
-    }
-    fun lock() {
-        stopForegroundImports(); observerJob?.cancel()
+    /** Stops imports, ledger observation and categorization; the next [enterForeground] starts them again. */
+    fun close() {
+        ingestionJob?.cancel()
+        observerJob?.cancel()
         categorizer.shutdown()
-        _rootGate.value = RootGateState.LOCKED; _ledgerState.value = LedgerState.Loading
     }
+    override fun onCleared() = close()
     fun setAnalysisMonth(month: YearMonth) {
         if (month <= YearMonth.now(clock.withZone(AccountingTime.zone))) {
             _selectedMonth.value = month
@@ -397,7 +370,7 @@ class ArthaViewModel(
     fun clearDateRangeFilter() { _dateRangeFilter.value = null }
     fun clearCategoryFilter() {
         _categoryFilter.value = null
-        _categoryFilterSet.value = null
+        _categorySlice.value = null
         categoryDrillActive = false
         categoryReturnDates = null
     }
@@ -408,7 +381,7 @@ class ArthaViewModel(
         setDateRangeFilter(month.atDay(1).atStartOfDay(AccountingTime.zone).toInstant().toEpochMilli(),
             month.atEndOfMonth().atStartOfDay(AccountingTime.zone).toInstant().toEpochMilli())
         _categoryFilter.value = category
-        _categoryFilterSet.value = categories
+        _categorySlice.value = CategorySlice(categories, _analysisType.value)
         setTargetDestination("TRANSACTIONS")
     }
     fun closeCategoryTransactions() {
@@ -418,12 +391,12 @@ class ArthaViewModel(
         setTargetDestination("ANALYSIS")
     }
     /** Runs one analysis-store write off the main thread and reports its outcome; cancellation still propagates. */
-    private fun storeWrite(unavailable: String, onComplete: (Result<Unit>) -> Unit, write: AnalysisStore.() -> Unit) {
+    private fun <T> storeWrite(unavailable: String, onComplete: (Result<T>) -> Unit, write: AnalysisStore.() -> T) {
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                try { checkNotNull(analysisStore) { unavailable }.write(); Result.success(Unit) }
+            val result = withContext(ioDispatcher) {
+                try { Result.success(checkNotNull(analysisStore) { unavailable }.write()) }
                 catch (cancelled: CancellationException) { throw cancelled }
-                catch (error: Exception) { Result.failure<Unit>(error) }
+                catch (error: Exception) { Result.failure(error) }
             }
             onComplete(result)
         }
@@ -432,25 +405,15 @@ class ArthaViewModel(
         storeWrite("Notes are unavailable", onComplete) { setUserNote(transaction.key, note) }
     fun setTransactionCategory(transaction: UnifiedTransaction, category: String, onComplete: (Result<Unit>) -> Unit) =
         storeWrite("Categories are unavailable", onComplete) { setClassification(transaction.key, category, "", manual = true) }
-    fun applyKnowledgeRewrite(rewritten: String) { viewModelScope.launch(Dispatchers.IO) { analysisStore?.setKnowledge(rewritten) } }
+    fun applyKnowledgeRewrite(rewritten: String) { viewModelScope.launch(ioDispatcher) { analysisStore?.setKnowledge(rewritten) } }
     fun updateAiConfig(config: AiConfig, onComplete: (String?) -> Unit = {}) {
-        viewModelScope.launch {
-            val error = withContext(Dispatchers.IO) {
-                try {
-                    checkNotNull(analysisStore) { "AI settings are unavailable" }.setAiConfig(config)
-                    null
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    e.message ?: "AI settings could not be saved securely"
-                }
-            }
-            onComplete(error)
-        }
+        storeWrite("AI settings are unavailable", { result ->
+            onComplete(result.exceptionOrNull()?.let { it.message ?: "AI settings could not be saved securely" })
+        }) { setAiConfig(config) }
     }
     fun addCustomCategory(category: String, type: TransactionType = TransactionType.EXPENSE, onComplete: (Result<Unit>) -> Unit = {}) =
         storeWrite("Categories unavailable", onComplete) { addCustomCategory(category, type) }
-    fun removeCustomCategory(category: String, type: TransactionType = TransactionType.EXPENSE) { viewModelScope.launch(Dispatchers.IO) { analysisStore?.removeCustomCategory(category, type) } }
-    fun resetCategoriesToDefault() { viewModelScope.launch(Dispatchers.IO) { analysisStore?.resetCategoriesToDefault() } }
-    fun setCategoryIcon(category: String, iconKey: String?) { viewModelScope.launch(Dispatchers.IO) { analysisStore?.setCategoryIcon(category, iconKey) } }
+    fun removeCustomCategory(category: String, type: TransactionType = TransactionType.EXPENSE) { viewModelScope.launch(ioDispatcher) { analysisStore?.removeCustomCategory(category, type) } }
+    fun resetCategoriesToDefault() { viewModelScope.launch(ioDispatcher) { analysisStore?.resetCategoriesToDefault() } }
+    fun setCategoryIcon(category: String, iconKey: String?) { viewModelScope.launch(ioDispatcher) { analysisStore?.setCategoryIcon(category, iconKey) } }
 }

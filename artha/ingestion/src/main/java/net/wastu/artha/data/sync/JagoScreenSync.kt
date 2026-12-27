@@ -1,16 +1,12 @@
 package net.wastu.artha.data.sync
 
 import android.os.Build
-import java.io.StringReader
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import net.wastu.artha.core.log.ArthaLog
 import net.wastu.artha.data.ingestion.RootFileReader
-import org.w3c.dom.Element
-import org.xml.sax.InputSource
 
 /** The hidden-display unlock, as the Jago adapter sees it. */
 fun interface JagoUnlock {
@@ -81,9 +77,9 @@ class JagoScreenSync(
             if (shouldAbort() || !isInteractive()) return skipped(Result.SKIPPED_SCREEN_OFF, "display is off")
             val pin = getPin()?.trim()
             if (pin.isNullOrEmpty()) return skipped(Result.SKIPPED_NO_PIN, "no usable PIN")
-            val installed = sh("pm path $PACKAGE 2>/dev/null") ?: return skipped(Result.ROOT_UNAVAILABLE, "no root shell")
-            if (installed.none { it.startsWith("package:") }) return skipped(Result.SKIPPED_NOT_INSTALLED, "Bank Jago is not installed")
-            if (jagoResumed()) return skipped(Result.SKIPPED_JAGO_IN_USE, "Bank Jago is on screen")
+            val installed = reader.isPackageInstalled(PACKAGE) ?: return skipped(Result.ROOT_UNAVAILABLE, "no root shell")
+            if (!installed) return skipped(Result.SKIPPED_NOT_INSTALLED, "Bank Jago is not installed")
+            if (reader.isResumedOnDisplay0(PACKAGE)) return skipped(Result.SKIPPED_JAGO_IN_USE, "Bank Jago is on screen")
 
             cacheBefore = cacheStat()
             ArthaLog.i(TAG, "launching Bank Jago on a hidden display", mapOf("trigger" to trigger))
@@ -102,7 +98,7 @@ class JagoScreenSync(
                     // Still alive here means we are about to stop it; dead means it ended by itself.
                     if (exit == null && pid() == null) exit = readExit()
                     session.close()
-                    if (!jagoResumed()) sh("am force-stop $PACKAGE")
+                    if (!reader.isResumedOnDisplay0(PACKAGE)) sh("am force-stop $PACKAGE")
                 }
             }
         }
@@ -245,7 +241,7 @@ class JagoScreenSync(
             sh("dumpsys window 2>/dev/null | grep -i mCurrentFocus | grep -c -i biometricprompt")
                 ?.firstOrNull()?.trim()?.toIntOrNull()?.let { it > 0 } ?: false
 
-        private suspend fun interrupted(): Boolean = shouldAbort() || !isInteractive() || jagoResumed()
+        private suspend fun interrupted(): Boolean = shouldAbort() || !isInteractive() || reader.isResumedOnDisplay0(PACKAGE)
 
         /** True once Bank Jago has been running and its process is gone. */
         private suspend fun exited(): Boolean {
@@ -289,10 +285,6 @@ class JagoScreenSync(
         }
     }
 
-    private suspend fun jagoResumed(): Boolean =
-        sh("dumpsys activity activities | awk '/^Display #/ { d = \$2 } /topResumedActivity=/ && /com\\.jago\\.digitalBanking/ && d == \"#0\" { n++ } END { print n + 0 }'")
-            ?.firstOrNull()?.trim()?.toIntOrNull()?.let { it > 0 } ?: false
-
     private suspend fun sh(command: String): List<String>? = reader.executeCommandWithOutput(command)
 
     companion object {
@@ -315,32 +307,9 @@ class JagoScreenSync(
         private const val SCREEN_LOCK_MAX_MS = 120_000L
         private const val MAX_DIALOG_TAPS = 3
         private const val MAX_BIOMETRIC_DISMISSALS = 4
-        private val BOUNDS_REGEX = Regex("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]")
-
-        fun parseDigitCenters(xml: String): Map<Char, Pair<Int, Int>> {
-            val result = mutableMapOf<Char, Pair<Int, Int>>()
-            runCatching {
-                val factory = DocumentBuilderFactory.newInstance()
-                val builder = factory.newDocumentBuilder()
-                val cleanXml = if (xml.startsWith("ok ")) xml.substring(3).trim() else xml.trim()
-                val doc = builder.parse(InputSource(StringReader(cleanXml)))
-                val nodes = doc.getElementsByTagName("node")
-                for (i in 0 until nodes.length) {
-                    val element = nodes.item(i) as? Element ?: continue
-                    val desc = element.getAttribute("content-desc")
-                    if (desc.length == 1 && desc[0] in '0'..'9') {
-                        val bounds = element.getAttribute("bounds")
-                        val match = BOUNDS_REGEX.matchEntire(bounds)
-                        if (match != null) {
-                            val (x1, y1, x2, y2) = match.destructured
-                            val cx = (x1.toInt() + x2.toInt()) / 2
-                            val cy = (y1.toInt() + y2.toInt()) / 2
-                            result[desc[0]] = Pair(cx, cy)
-                        }
-                    }
-                }
-            }
-            return result
-        }
+        /** Where each digit button of the PIN keypad is, keyed by its content description. */
+        fun parseDigitCenters(xml: String): Map<Char, Pair<Int, Int>> = JagoScreens.nodes(xml)
+            .filter { it.contentDesc.length == 1 && it.contentDesc[0] in '0'..'9' && it.centerX > 0 && it.centerY > 0 }
+            .associate { it.contentDesc[0] to (it.centerX to it.centerY) }
     }
 }

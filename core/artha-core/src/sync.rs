@@ -1,6 +1,6 @@
-//! End-to-end encrypted sync records: the shared key, the device link, and the item formats. Port of
-//! `SyncKey`, `SyncLink`, `LedgerItems` and `SyncEngine.open`. The Worker only ever sees the token, keyed
-//! record names and sealed bodies.
+//! End-to-end encrypted sync records: the shared key and the item formats. Port of `SyncKey`,
+//! `LedgerItems` and `SyncEngine.open`. The Worker only ever sees the token, keyed record names and
+//! sealed bodies.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -15,7 +15,6 @@ use crate::analysis::SyncItem;
 use crate::json::{self, Obj};
 use crate::model::{Direction, Money, Pocket, Provider, Transaction};
 use crate::observations;
-use crate::text;
 
 const KEY_BYTES: usize = 32;
 pub const IV_BYTES: usize = 12;
@@ -107,85 +106,6 @@ impl SyncKey {
     }
 }
 
-/// A Worker address, plus the sync key when it was copied from another device.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SyncLink {
-    pub url: String,
-    pub secret: Option<String>,
-}
-
-impl SyncLink {
-    pub fn parse(input: &str) -> Result<SyncLink, String> {
-        let text = text::trim(input);
-        let address = text::before(text, "#").trim_end_matches('/');
-        let address = address.strip_suffix("/sync").unwrap_or(address);
-        let url = if address.contains("://") {
-            address.to_string()
-        } else {
-            format!("https://{address}")
-        };
-        if !https_with_host(&url) {
-            return Err("Enter your Worker's https address".into());
-        }
-        let secret = text
-            .split_once('#')
-            .map(|(_, s)| s)
-            .filter(|s| !text::is_blank(s));
-        if let Some(secret) = secret {
-            SyncKey::new(secret)?;
-        }
-        Ok(SyncLink {
-            url,
-            secret: secret.map(str::to_string),
-        })
-    }
-}
-
-/// What `java.net.URI` must report for a link: scheme "https", a dotted host, and no query.
-fn https_with_host(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
-    let legal = |c: char| {
-        c.is_ascii_alphanumeric()
-            || "-_.!~*'();/?:@&=+$,%[]".contains(c)
-            || (!c.is_ascii() && !c.is_control() && !c.is_whitespace())
-    };
-    if !rest.chars().all(legal) || rest.contains('?') {
-        return false;
-    }
-    let authority = rest.split('/').next().unwrap_or_default();
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = match host_port.rsplit_once(':') {
-        Some((host, port)) if port.chars().all(|c| c.is_ascii_digit()) => host,
-        Some(_) => return false,
-        None => host_port,
-    };
-    let labels: Vec<&str> = host.split('.').collect();
-    let label_ok = |l: &&str| {
-        !l.is_empty()
-            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-            && !l.starts_with('-')
-            && !l.ends_with('-')
-    };
-    let top = labels
-        .iter()
-        .rev()
-        .find(|l| !l.is_empty())
-        .copied()
-        .unwrap_or_default();
-    let ipv4 = labels.len() == 4
-        && labels
-            .iter()
-            .all(|l| !l.is_empty() && l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit()));
-    host.contains('.')
-        && (ipv4
-            || (labels[..labels.len() - 1].iter().all(label_ok)
-                && (labels.last().is_some_and(|l| l.is_empty())
-                    || label_ok(&labels[labels.len() - 1]))
-                && top.starts_with(|c: char| c.is_ascii_alphabetic())))
-}
-
 /// A record as the Worker stores it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -231,30 +151,6 @@ pub fn ledger_id(tx: &Transaction) -> String {
         tx.provider.name(),
         tx.provider_transaction_id
     )
-}
-
-/// `LedgerItems.item`.
-pub fn ledger_item(tx: &Transaction) -> SyncItem {
-    let body = json!({
-        "provider": tx.provider.name(),
-        "providerTransactionId": tx.provider_transaction_id,
-        "direction": tx.direction.name(),
-        "amountMinor": tx.money.amount_minor,
-        "currencyCode": tx.money.currency,
-        "occurredAt": tx.occurred_at,
-        "description": tx.description,
-        "rawPayload": tx.raw_payload,
-        "pocketId": tx.pocket.as_ref().map(|p| p.id.clone()),
-        "pocketName": tx.pocket.as_ref().map(|p| p.name.clone()),
-    });
-    let Value::Object(body) = body else {
-        unreachable!()
-    };
-    SyncItem {
-        id: ledger_id(tx),
-        ts: 0,
-        body,
-    }
 }
 
 /// `LedgerItems.transaction`, then read back as the phone's ledger stores it.
@@ -334,28 +230,5 @@ mod tests {
             }
         )
         .is_err());
-    }
-
-    #[test]
-    fn links_parse_like_the_phone() {
-        let link =
-            SyncLink::parse(&format!("  artha.example.workers.dev/sync/#{SECRET} ")).unwrap();
-        assert_eq!(
-            link,
-            SyncLink {
-                url: "https://artha.example.workers.dev".into(),
-                secret: Some(SECRET.into())
-            }
-        );
-        assert_eq!(SyncLink::parse("https://a.b.dev/").unwrap().secret, None);
-        for bad in [
-            "http://a.b.dev",
-            "https://localhost",
-            "https://a.b.dev?x=1",
-            "https://a b.dev",
-            "https://a.b.dev#short",
-        ] {
-            assert!(SyncLink::parse(bad).is_err(), "{bad}");
-        }
     }
 }

@@ -1,6 +1,7 @@
 package net.wastu.artha.ui
 
 import net.wastu.artha.core.model.Direction
+import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
 import org.json.JSONObject
 
@@ -19,10 +20,8 @@ internal fun transactionTags(transaction: UnifiedTransaction): List<TransactionT
     val payload = runCatching { JSONObject(transaction.rawPayload) }.getOrNull()
     val credit = transaction.direction == Direction.CREDIT
     val reversed = transaction.isReversedRecord
-    val transfer = payload?.optBoolean("isPocketTransfer") == true ||
-        payload?.optBoolean("isWalletFunding") == true ||
-        payload?.optBoolean("isOwnTransfer") == true ||
-        transaction.description.startsWith("Pocket Transfer:", ignoreCase = true)
+    // Follows the accounting type, so source codes and the user's own override both count.
+    val transfer = transaction.isConfirmed && transaction.type == TransactionType.TRANSFER
     // Only the reference-matched refund path records refundedAmountMinor; amount guesses never do.
     val partialRefund = !reversed && !credit && (payload?.optLong("refundedAmountMinor") ?: 0L) > 0L
     val grouped = (payload?.optJSONArray("groupedTransactions")?.length() ?: 0) > 1

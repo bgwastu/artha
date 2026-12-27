@@ -4,10 +4,8 @@ package net.wastu.artha.data.ingestion
 
 import android.annotation.SuppressLint
 import net.wastu.artha.core.log.ArthaLog
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
-import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -19,7 +17,6 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -27,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.toLowerHex
 import net.wastu.artha.data.providers.AccountStatus
 import org.json.JSONObject
 
@@ -142,7 +140,7 @@ class GrabOrderReader(
     suspend fun readSessionToken(): String {
         val path = "/data/data/com.grabtaxi.passenger/shared_prefs/com.grabtaxi.passenger_preferences.xml"
         val bytes = files.stableBatch(listOf(path))[path] ?: throw grabLoggedOut()
-        val prefs = parsePreferencesXml(bytes.inputStream())
+        val prefs = parseSharedPreferences(bytes, "Grab")
         val sessionId = prefs["sessionId"] ?: throw grabLoggedOut()
         val salt = prefs["salt"] ?: throw grabLoggedOut()
         val installTime = installTimeOverride ?: files.packageFirstInstallTime("com.grabtaxi.passenger").takeIf { it > 0 }
@@ -211,25 +209,11 @@ class GrabOrderReader(
             nanoTime: () -> Long = System::nanoTime,
             prepareRead: (Int) -> Unit = {},
         ): ByteArray {
-            fun remainingMillis(): Int {
-                val remaining = deadlineNanos - nanoTime()
-                if (remaining <= 0) throw ProviderReadException(AccountStatus.ERROR,
-                    "Grab history request time limit reached")
-                return TimeUnit.NANOSECONDS.toMillis(remaining).coerceIn(1L, 10_000L).toInt()
-            }
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                kotlin.coroutines.coroutineContext.ensureActive()
-                prepareRead(remainingMillis())
-                val count = input.read(buffer)
-                kotlin.coroutines.coroutineContext.ensureActive()
-                remainingMillis()
-                if (count < 0) break
-                require(output.size() + count <= 4 * 1024 * 1024) { "Grab history response exceeds the safe import limit" }
-                output.write(buffer, 0, count)
-            }
-            return output.toByteArray()
+            val context = kotlin.coroutines.coroutineContext
+            fun remainingMillis() = remainingTimeoutMillis(deadlineNanos, 10_000, "Grab history request time limit reached", nanoTime())
+            return input.readBounded("Grab history response exceeds the safe import limit",
+                beforeRead = { context.ensureActive(); prepareRead(remainingMillis()) },
+                afterRead = { context.ensureActive(); remainingMillis() })
         }
 
         fun decryptSession(
@@ -253,7 +237,7 @@ class GrabOrderReader(
 
             for (iters in candidateIterations) {
                 for (comp in candidateComponents) {
-                    val prefix = GRAB_CLIENT_SALT_BYTES.joinToString("") { "%02x".format(it) }
+                    val prefix = GRAB_CLIENT_SALT_BYTES.toLowerHex()
                     val kdfMaterial = "$prefix|$installTime|$comp"
                     val keySpec = PBEKeySpec(kdfMaterial.toCharArray(), saltBytes, iters, 384)
                     val secretKeyFactory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1")
@@ -278,26 +262,6 @@ class GrabOrderReader(
                 }
             }
             throw IllegalStateException("Failed to verify MAC or decrypt Grab session with available keys")
-        }
-
-        fun parsePreferencesXml(input: InputStream): Map<String, String> {
-            val map = mutableMapOf<String, String>()
-            val factory = DocumentBuilderFactory.newInstance()
-            val builder = factory.newDocumentBuilder()
-            val bytes = input.readBytes()
-            require(!bytes.toString(Charsets.UTF_8).contains("<!DOCTYPE", ignoreCase = true)) { "Unsupported Grab preferences XML" }
-            builder.setEntityResolver { _, _ -> org.xml.sax.InputSource(StringReader("")) }
-            val doc = builder.parse(bytes.inputStream())
-            val nodes = doc.getElementsByTagName("string")
-            for (i in 0 until nodes.length) {
-                val node = nodes.item(i)
-                val name = node.attributes?.getNamedItem("name")?.nodeValue
-                val text = node.textContent
-                if (name != null && text != null) {
-                    map[name] = text
-                }
-            }
-            return map
         }
     }
 }

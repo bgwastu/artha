@@ -21,7 +21,7 @@ class ProviderObservationsTest {
         assertEquals(listOf(corrected), ProviderObservations.resolve(stored))
         assertTrue(ProviderObservations.capture(stored, listOf(corrected), 2000).isEmpty())
         assertTrue(ProviderObservations.capture(emptyList(), listOf(corrected), 2000).isEmpty())
-        ProviderObservations.validate(stored)
+        ProviderObservations.requireReadable(revision)
     }
 
     @Test fun changedBackValueAndClockRollbackStillAdvanceObservationOrder() {
@@ -41,14 +41,13 @@ class ProviderObservationsTest {
         assertTrue(ProviderObservations.capture(listOf(old), listOf(old.copy(money = Money(10000))), 1000).isEmpty())
     }
 
-    @Test fun malformedRevisionOrMissingOriginalIsRejectedBeforeRestore() {
+    @Test fun malformedRevisionsAreRejectedBeforeRestore() {
         val revision = ProviderObservations.capture(listOf(old), listOf(corrected), 1000).single()
-        failed { ProviderObservations.validate(listOf(revision)) }
-        failed { ProviderObservations.validate(listOf(old, revision.copy(money = Money(20000)))) }
+        failed { ProviderObservations.requireReadable(revision.copy(money = Money(20000))) }
         val raw = JSONObject(revision.rawPayload)
         raw.getJSONObject("transaction").put("description", "Tampered")
-        failed { ProviderObservations.validate(listOf(old, revision.copy(rawPayload = raw.toString()))) }
-        failed { ProviderObservations.validate(listOf(old, revision.copy(provider = Provider.JAGO))) }
+        failed { ProviderObservations.requireReadable(revision.copy(rawPayload = raw.toString())) }
+        failed { ProviderObservations.requireReadable(revision.copy(provider = Provider.JAGO)) }
     }
 
     @Test fun revisedProjectionPreservesManualEditsAndHidesPhysicalRevisionCount() {
@@ -65,12 +64,6 @@ class ProviderObservationsTest {
         assertEquals(mapOf(Provider.SHOPEE to 1), result.providerCounts)
     }
 
-    @Test fun observationRevisionsResolveToCorrectedLedgerView() {
-        val records = listOf(old) + ProviderObservations.capture(listOf(old), listOf(corrected), 1000)
-        assertEquals(listOf(corrected), ProviderObservations.resolve(records))
-        assertEquals(2, records.size)
-    }
-
     private fun gopay(evidence: String, merchant: String?, description: String) = UnifiedTransaction(
         Provider.GOJEK, "gopay:order-1", Direction.DEBIT, Money(2_500_000), Instant.parse("2026-10-10T03:00:00Z"), description,
         JSONObject().put("origin", "gopay-order-history").put("orderNumber", "order-1").put("paymentEvidence", evidence)
@@ -83,7 +76,7 @@ class ProviderObservationsTest {
         val revision = ProviderObservations.capture(listOf(generic), listOf(screen), 1000).single()
         val stored = listOf(generic, revision)
         assertEquals(listOf(screen), ProviderObservations.resolve(stored))
-        ProviderObservations.validate(stored)
+        ProviderObservations.requireReadable(revision)
         assertTrue(ProviderObservations.capture(stored, listOf(screen), 2000).isEmpty())
     }
 

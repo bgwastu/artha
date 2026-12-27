@@ -107,11 +107,11 @@ object GrabProviderParser {
         val amount = number(fare, "lowerBound").also { if (it <= 0 || it != number(fare, "upperBound")) fail("final ride amount range") }
         val date = if (receipt != null) Instant.parse(text(receipt, "completedAt"))
             else milliseconds(number(ride.optJSONObject("timeline") ?: fail("ride timestamp"), "completeTime"))
-        val service = ride.optJSONObject("serviceInfo")?.optString("name").orEmpty().ifBlank { "GrabRide" }
+        val service = ride.optJSONObject("serviceInfo")?.optText("name").orEmpty().ifBlank { "GrabRide" }
         val route = receipt?.optJSONArray("itinerary") ?: ride.optJSONArray("itinerary")
         fun location(index: Int): String = route?.optJSONObject(index)?.let { node ->
             val details = node.optJSONObject("details") ?: node
-            details.optString("keywords").ifBlank { details.optString("keyword") }.ifBlank { details.optString("address") }
+            details.optText("keywords").ifBlank { details.optText("keyword") }.ifBlank { details.optText("address") }
         }.orEmpty()
         val pickup = location(0); val dropoff = location((route?.length() ?: 1) - 1)
         val payload = JSONObject().put("origin", "grab-rides-api").put("provider", Provider.GRAB.name)
@@ -144,12 +144,6 @@ object GrabProviderParser {
         return UnifiedTransaction(Provider.GRAB, "grab:$id", Direction.DEBIT, Money(amount), date,
             if (pickup.isNotBlank() && dropoff.isNotBlank()) "$service: $pickup to $dropoff" else service,
             payload.toString(), isConfirmed = false)
-    }
-
-    fun foodPage(raw: JSONObject): Pair<JSONArray, Int?> {
-        val orders = raw.optJSONArray("orders") ?: fail("food history schema")
-        val more = raw.opt("hasMore") as? Boolean ?: fail("food history completeness")
-        return orders to if (more) number(raw, "nextOffset").also { if (it !in 1..Int.MAX_VALUE.toLong()) fail("food cursor") }.toInt() else null
     }
 
     private fun seconds(value: Long) = Instant.ofEpochSecond(value.also { if (it !in 946684800L..4102444800L) fail("seconds timestamp") })

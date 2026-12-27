@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.SettingsSuggest
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Widgets
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +35,6 @@ import kotlinx.coroutines.launch
 import net.wastu.artha.ArthaApplication
 import net.wastu.artha.BuildConfig
 import net.wastu.artha.core.update.UpdateState
-import net.wastu.artha.data.attention.AttentionScope
 import net.wastu.artha.data.export.LedgerExportStorage
 import net.wastu.artha.ui.ArthaViewModel
 import net.wastu.artha.ui.Page
@@ -44,7 +42,6 @@ import net.wastu.artha.ui.components.PageScaffold
 import net.wastu.artha.ui.components.Segment
 import net.wastu.artha.ui.components.collectOrDefault
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(
     viewModel: ArthaViewModel?,
@@ -75,8 +72,7 @@ internal fun SettingsScreen(
         is UpdateState.UpToDate -> "Up to date"
         else -> updater?.installedVersionName?.ifBlank { null }?.let { "v$it" } ?: "Check for updates"
     }
-    val attention = rememberAttentionItems()
-    val sourcesAttention = attention.filter { it.scope is AttentionScope.Source }
+    val sourcesAttention = rememberAttentionItems()
     LazyColumn(Modifier.widthIn(max = 600.dp).fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
             SettingsLink(
@@ -109,7 +105,6 @@ internal fun SettingsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DataScreen(viewModel: ArthaViewModel, onBack: () -> Unit) {
     var exporting by remember { mutableStateOf(false) }

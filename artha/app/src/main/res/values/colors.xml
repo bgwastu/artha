@@ -6,7 +6,6 @@
     <color name="widget_background_stroke">#DFE5DD</color>
     <color name="widget_text_primary">#18211B</color>
     <color name="widget_text_secondary">#506353</color>
-    <color name="widget_amount_incoming">#1B5E20</color>
     <color name="widget_amount_outgoing">#18211B</color>
     <color name="widget_amount_supporting">#606A62</color>
     <color name="widget_tag_secondary_background">#D4E8D1</color>

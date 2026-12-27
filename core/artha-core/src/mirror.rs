@@ -160,16 +160,16 @@ impl Mirror {
 
     /// The ledger as the phone shows it.
     pub fn projection(&mut self) -> Result<Projection, String> {
-        let mut raw: Vec<Transaction> = self.rows.values().cloned().collect();
-        sync::ledger_order(&mut raw);
         if self.merged.is_none() {
+            let mut raw: Vec<Transaction> = self.rows.values().cloned().collect();
+            sync::ledger_order(&mut raw);
             self.merged = Some(projection::merge(&raw)?);
         }
         let transactions =
             projection::edit(self.merged.as_deref().unwrap_or_default(), &self.snapshot);
         Ok(Projection {
             transactions,
-            provider_counts: projection::provider_counts(&raw),
+            provider_counts: projection::provider_counts(self.rows.values()),
         })
     }
 }

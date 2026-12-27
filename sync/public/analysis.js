@@ -1,7 +1,7 @@
 // The Analysis screen: a month's expenses or income by category, as a donut and a list.
-import { state, month, review } from "./store.js";
+import { state, month, review, pull } from "./store.js";
 import { jakartaToday, addMonths } from "./filter.js";
-import { el, svg, icon, button, iconButton, categoryIcon, categoryColor } from "./dom.js";
+import { el, svg, button, iconButton, categoryIcon, categoryColor, loading } from "./dom.js";
 import { openCategory } from "./list.js";
 import { openReview } from "./review.js";
 
@@ -22,7 +22,7 @@ export function update() {
   const current = jakartaToday().slice(0, 7);
   view.month ??= current;
   const header = el("header", { class: "title" }, el("h1", {}, "Analysis"));
-  if (!state.loaded) return root.replaceChildren(header, el("div", { class: "feedback", role: "status" }, icon("sync", "big spinning"), el("h2", {}, "Loading transactions")));
+  if (!state.loaded) return root.replaceChildren(header, loading("transactions", state.error, pull));
   data = month(view.month, view.type);
   if (!data.slices.some((slice) => slice.name === view.selected)) view.selected = null;
 
@@ -44,7 +44,7 @@ export function update() {
     el("div", { class: "segmented", role: "group", "aria-label": "Show" }, type("EXPENSE", "Expenses"), type("INCOME", "Income")),
     chart,
     reviewSection(),
-    categories(current),
+    categories(),
   );
   // Labels are placed in pixels, so the chart is drawn again when its width changes.
   watcher?.disconnect();
@@ -72,7 +72,7 @@ function reviewSection() {
   );
 }
 
-function categories(current) {
+function categories() {
   if (!data.slices.length) {
     return el("p", { class: "feedback" }, view.type === "INCOME" ? "No income to break down" : "Nothing to break down yet");
   }

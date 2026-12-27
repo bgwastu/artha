@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItem
@@ -57,7 +56,6 @@ import net.wastu.artha.core.update.UpdateState
 import net.wastu.artha.ui.components.PageScaffold
 import net.wastu.artha.ui.components.collectOrDefault
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun UpdatesScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -76,10 +74,10 @@ internal fun UpdatesScreen(onBack: () -> Unit) {
     PageScaffold(title = "App updates", onBack = onBack) { padding ->
         Column(
             modifier = Modifier
+                .widthIn(max = 600.dp)
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .widthIn(max = 600.dp)
                 .padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {

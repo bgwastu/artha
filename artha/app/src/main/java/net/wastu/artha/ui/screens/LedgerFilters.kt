@@ -3,7 +3,6 @@ package net.wastu.artha.ui.screens
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,7 +38,6 @@ import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
-import net.wastu.artha.data.analysis.RecategorizeScope
 import net.wastu.artha.ui.ArthaViewModel
 
 @Composable
@@ -56,6 +54,19 @@ internal fun TypeChips(selected: TransactionType?, onSelect: (TransactionType?) 
 }
 
 internal data class ActiveTransactionFilter(val label: String, val clear: () -> Unit)
+
+/** Removable chips for the method, source and date filters in use. */
+internal fun filterChips(
+    filters: TransactionFilters,
+    range: Pair<Long?, Long?>?,
+    today: LocalDate,
+    onChange: (TransactionFilters) -> Unit,
+    onClearDates: () -> Unit,
+): List<ActiveTransactionFilter> = listOfNotNull(
+    filters.type?.let { ActiveTransactionFilter(it.label) { onChange(filters.copy(type = null)) } },
+    filters.provider?.let { ActiveTransactionFilter(it.displayName) { onChange(filters.copy(provider = null)) } },
+    range?.let { ActiveTransactionFilter(periodLabel(it, today), onClearDates) },
+)
 
 /**
  * Method, source and date filters, staged in a draft until Apply. A category drill-down replaces the
@@ -74,9 +85,8 @@ internal fun TransactionFilterSheet(
     var dates by remember { mutableStateOf(range) }
     var clearCategory by remember { mutableStateOf(false) }
     var pickingDates by remember { mutableStateOf(false) }
-    val today = remember { LocalDate.now(AccountingTime.clock.withZone(AccountingTime.zone)) }
-    val selectedPeriod = if (dates == null) TransactionPeriod.ALL else
-        TransactionPeriod.entries.firstOrNull { it != TransactionPeriod.CUSTOM && it.range(today) == dates } ?: TransactionPeriod.CUSTOM
+    val today = remember { LocalDate.now(AccountingTime.clock) }
+    val selectedPeriod = TransactionPeriod.of(dates, today)
 
     // The date picker replaces the filter sheet; changes remain staged until the sheet's Apply.
     if (pickingDates) {
@@ -100,10 +110,10 @@ internal fun TransactionFilterSheet(
                 if (category != null && !clearCategory) {
                     CategoryFilterRow(
                         category = category,
-                        onRemove = { clearCategory = true; draft = filters.copy(direction = null) },
+                        onRemove = { clearCategory = true },
                         onRecategorize = viewModel?.let { vm ->
                             {
-                                vm.recategorize(RecategorizeScope.CategoryInMonth(category, vm.selectedMonth.value))
+                                vm.recategorizeDrillDown()
                                 onDismiss()
                             }
                         },
@@ -113,12 +123,15 @@ internal fun TransactionFilterSheet(
                     FilterOptions("Method", listOf(null) + PaymentMethod.entries, draft.type, { it?.label ?: "All" }) { draft = draft.copy(type = it) }
                     FilterOptions("Source", listOf(null) + providers, draft.provider, { it?.displayName ?: "All" }) { draft = draft.copy(provider = it) }
                 }
-                DateFilterOptions(
-                    selected = selectedPeriod,
-                    customRange = dates.takeIf { selectedPeriod == TransactionPeriod.CUSTOM },
-                    transactions = transactions,
-                    onSelect = { period -> if (period == TransactionPeriod.CUSTOM) pickingDates = true else dates = period.range(today) },
-                )
+                FilterOptions("Dates", TransactionPeriod.entries, selectedPeriod, { it.label }, below = {
+                    if (selectedPeriod == TransactionPeriod.CUSTOM) {
+                        // What the range adds up to, within the drill-down or the staged method and source.
+                        val inScope = if (category != null && !clearCategory) {
+                            transactions.filter { viewModel?.isInCategoryDrillDown(it) == true }
+                        } else transactions.filter { it.provider in providers && draft.matches(it) }
+                        RangeTotal(transactionSearchScope(inScope, range = dates))
+                    }
+                }) { period -> if (period == TransactionPeriod.CUSTOM) pickingDates = true else dates = period.range(today) }
             }
             Row(
                 Modifier.fillMaxWidth().padding(16.dp),
@@ -126,7 +139,7 @@ internal fun TransactionFilterSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = onDismiss) { Text("Cancel") }
-                FilledTonalButton(onClick = { onApply(draft.copy(direction = null), dates, clearCategory) }, modifier = Modifier.weight(1f)) { Text("Apply") }
+                FilledTonalButton(onClick = { onApply(draft, dates, clearCategory) }, modifier = Modifier.weight(1f)) { Text("Apply") }
             }
         }
     }
@@ -152,35 +165,10 @@ private fun CategoryFilterRow(category: String, onRemove: () -> Unit, onRecatego
     }
 }
 
-/** Period chips; a custom range also shows what it adds up to. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DateFilterOptions(
-    selected: TransactionPeriod,
-    customRange: Pair<Long?, Long?>?,
-    transactions: List<UnifiedTransaction>,
-    onSelect: (TransactionPeriod) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("Dates", style = MaterialTheme.typography.titleSmall)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TransactionPeriod.entries.forEach { period ->
-                FilterChip(selected = selected == period, onClick = { onSelect(period) }, label = { Text(period.label) })
-            }
-        }
-        if (customRange?.first != null && customRange.second != null) CustomRangeTotal(transactions, customRange)
-    }
-}
-
-@Composable
-private fun CustomRangeTotal(transactions: List<UnifiedTransaction>, range: Pair<Long?, Long?>) {
-    val (total, count) = remember(transactions, range) {
-        val start = range.first
-        val endExclusive = range.second?.let(AccountingTime::dayAfter)
-        val spending = transactions.filter {
-            val millis = it.occurredAt.toEpochMilli()
-            it.isExpense && (start == null || millis >= start) && (endExclusive == null || millis < endExclusive)
-        }
+private fun RangeTotal(rows: List<UnifiedTransaction>) {
+    val (total, count) = remember(rows) {
+        val spending = rows.filter(UnifiedTransaction::isExpense)
         spending.sumOf { it.money.amountMinor } to spending.size
     }
     Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -193,13 +181,20 @@ private fun CustomRangeTotal(transactions: List<UnifiedTransaction>, range: Pair
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun <T> FilterOptions(title: String, options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+private fun <T> FilterOptions(
+    title: String,
+    options: List<T>,
+    selected: T,
+    label: (T) -> String,
+    below: @Composable () -> Unit = {},
+    onSelect: (T) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEach { option -> FilterChip(selected = selected == option, onClick = { onSelect(option) }, label = { Text(label(option)) }) }
         }
+        below()
     }
 }

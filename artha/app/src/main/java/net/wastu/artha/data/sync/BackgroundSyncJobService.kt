@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import net.wastu.artha.BuildConfig
 import net.wastu.artha.core.log.ArthaLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +31,7 @@ class BackgroundSyncJobService : JobService() {
     override fun onStartJob(params: JobParameters?): Boolean {
         val app = applicationContext as? ArthaApplication ?: return false
         val jobParams = params ?: return false
+        if (BuildConfig.DEMO) return false
         val scope = CoroutineScope(Dispatchers.IO + serviceJob)
         scope.launch {
             var allProvidersHealthy = true
@@ -40,12 +42,12 @@ class BackgroundSyncJobService : JobService() {
                     val walked = app.gojekFlash.run(gojekImportEnabled)
                     val summaries = app.transactionAlerts.around {
                         // Payments the walk read, now or on an earlier pass, go into the ledger now, not whenever Gojek next turns stale.
-                        if (walked == GojekScreenSync.Result.FLASHED || walked == GojekScreenSync.Result.QUIET) {
+                        val gojek = if (walked == GojekScreenSync.Result.FLASHED || walked == GojekScreenSync.Result.QUIET) {
                             app.ingestion.syncProvider(Provider.GOJEK)
-                        }
-                        app.ingestion.ingestAll(force = false)
+                        } else null
+                        app.ingestion.ingestAll(force = false).values + listOfNotNull(gojek)
                     }
-                    allProvidersHealthy = summaries.values.none { it.startsWith("Unavailable") }
+                    allProvidersHealthy = summaries.none { it.startsWith("Unavailable") }
                     AnalysisWidgetProvider.triggerUpdate(app)
                     TransactionsWidgetProvider.triggerUpdate(app)
                 }
@@ -62,9 +64,9 @@ class BackgroundSyncJobService : JobService() {
                     app.providerPreferences.recordSyncError(provider, message)
                 }
                 ArthaLog.w(TAG, "background sync failed: ${t.javaClass.simpleName}: $message")
-            } finally {
-                jobFinished(jobParams, !allProvidersHealthy)
             }
+            // Not in a finally block: a job Android stopped has already been taken back.
+            jobFinished(jobParams, !allProvidersHealthy)
         }
         return true
     }
@@ -99,6 +101,7 @@ object BackgroundSyncScheduler {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (BuildConfig.DEMO) return
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             BackgroundSyncScheduler.schedule(context)
             AppUpdateScheduler.schedule(context)

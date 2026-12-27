@@ -25,19 +25,11 @@ class RootScreenSession private constructor(private val process: Process) : Goje
         }, "artha-screen-replies").apply { isDaemon = true }.start()
     }
 
-    var displayId: Int = -1
-        private set
-
-    suspend fun open(): Boolean {
-        val reply = call("open", 15_000) ?: return false
-        displayId = reply.trim().toIntOrNull() ?: return false
-        return true
-    }
+    suspend fun open(): Boolean = call("open", 15_000)?.trim()?.toIntOrNull() != null
 
     suspend fun launch(uri: String, pkg: String? = null): Boolean =
         call(if (pkg != null) "launch $uri $pkg" else "launch $uri", 20_000) != null
     suspend fun start(component: String): Boolean = call("start $component", 20_000) != null
-    suspend fun key(keyCode: Int): Boolean = call("key $keyCode", 10_000) != null
 
     override suspend fun dump(): String? = call("dump", 10_000)
     override suspend fun tap(x: Int, y: Int) { call("tap $x $y", 10_000) }

@@ -35,7 +35,6 @@ try {
   document.body.textContent = "Couldn't load Artha. Check your connection and reload.";
   throw error;
 }
-localStorage.removeItem("artha.syncKey");
 $("nav").replaceChildren(
   ...Object.entries(SCREENS)
     .filter(([, { glyph }]) => glyph)
@@ -43,15 +42,15 @@ $("nav").replaceChildren(
 );
 store.listen({
   data() {
-    SCREENS[screen].module.update();
+    SCREENS[screen]?.module.update();
     updateDetail();
   },
   status() {
     $("banner").textContent = store.state.error;
     $("banner").hidden = !store.state.error;
     list.status();
-    // A first load that failed says so in place of the spinner.
-    if (!store.state.loaded && store.state.error) SCREENS[screen].module.update();
+    // Until the first load, the screen shows a spinner or that the load failed. No screen is up while pairing.
+    if (!store.state.loaded) SCREENS[screen]?.module.update();
   },
   loggedOut: () => forget("This browser was logged out. Scan the code with your phone to link it again."),
 });

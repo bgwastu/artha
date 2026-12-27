@@ -73,7 +73,8 @@ fun DateRangePickerDialog(
         val from = start
         when {
             from == null || end != null && from != end -> { start = date; end = null }
-            end == null && date.isBefore(from) -> { end = from; start = date }
+            // Also covers a preselected single day, where end already equals start.
+            date.isBefore(from) -> { end = from; start = date }
             else -> end = date
         }
     }
@@ -90,7 +91,7 @@ fun DateRangePickerDialog(
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
                     DateReadout("Start", start, Modifier.weight(1f))
-                    DateReadout("End", if (end == null) null else end, Modifier.weight(1f))
+                    DateReadout("End", end, Modifier.weight(1f))
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(TransactionPeriod.THIS_MONTH, TransactionPeriod.LAST_MONTH, TransactionPeriod.LAST_30_DAYS).forEach { period ->

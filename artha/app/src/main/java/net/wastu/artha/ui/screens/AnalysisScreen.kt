@@ -35,14 +35,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -57,7 +55,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -85,14 +82,13 @@ import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.Money
 import net.wastu.artha.core.model.TransactionType
-import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.core.model.formatMoney
 import net.wastu.artha.data.analysis.CategoryAttention
 import net.wastu.artha.data.analysis.CategoryAutomationState
 import net.wastu.artha.data.analysis.CategoryProgress
 import net.wastu.artha.data.analysis.RecategorizeScope
 import net.wastu.artha.data.analysis.categoryAttention
 import net.wastu.artha.data.analysis.categoryProgressLabel
-import net.wastu.artha.data.analysis.recategorizeConfirmation
 import net.wastu.artha.ui.AVAILABLE_CATEGORY_ICONS
 import net.wastu.artha.ui.ArthaViewModel
 import net.wastu.artha.ui.LedgerState
@@ -101,12 +97,10 @@ import net.wastu.artha.ui.categoryIconFor
 import net.wastu.artha.ui.categoryIconLabel
 import net.wastu.artha.ui.components.ConnectedChoiceRow
 import net.wastu.artha.ui.components.ShapeBadge
-import net.wastu.artha.ui.formatMoney
 
 @Composable
 internal fun AnalysisScreen(
     viewModel: ArthaViewModel,
-    onOpenTransaction: (UnifiedTransaction) -> Unit = {},
     onOpenCategories: () -> Unit = {},
     onOpenCategoryReview: () -> Unit = {},
     onOpenAiCategories: () -> Unit = {},
@@ -117,7 +111,6 @@ internal fun AnalysisScreen(
     val ledgerState by viewModel.ledgerState.collectAsStateWithLifecycle()
     val savedTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
     val snapshot by viewModel.analysisSnapshot.collectAsStateWithLifecycle()
-    val categoryAutomation by viewModel.categoryAutomation.collectAsStateWithLifecycle()
     val categoryProgress by viewModel.categoryProgress.collectAsStateWithLifecycle()
     val selectedMonth by viewModel.selectedMonth.collectAsStateWithLifecycle()
 
@@ -229,8 +222,8 @@ internal fun AnalysisScreen(
                             viewModel.openCategoryTransactions(slice.name, slice.categories)
                         },
                         total = page.total,
+                        totalLabel = monthTotalLabel(page.type, canGoNext),
                         totalDeltaPercent = page.deltaPercent,
-                        canGoNext = canGoNext,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 8.dp)
@@ -297,14 +290,13 @@ internal fun AnalysisScreen(
     if (showRecategorizeMonth) {
         val monthScope = RecategorizeScope.Month(selectedMonth)
         val label = selectedMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
-        recategorizeConfirmation(monthScope, viewModel.recategorizeCount(monthScope), label)?.let { text ->
-            AlertDialog(
-                onDismissRequest = { showRecategorizeMonth = false },
-                text = { Text(text) },
-                confirmButton = { TextButton(onClick = { showRecategorizeMonth = false; viewModel.recategorize(monthScope) }) { Text("Re-categorize") } },
-                dismissButton = { TextButton(onClick = { showRecategorizeMonth = false }) { Text("Cancel") } },
-            )
-        }
+        val count = viewModel.recategorizeCount(monthScope)
+        AlertDialog(
+            onDismissRequest = { showRecategorizeMonth = false },
+            text = { Text("Re-categorize $count payments in $label? Your own picks stay the same.") },
+            confirmButton = { TextButton(onClick = { showRecategorizeMonth = false; viewModel.recategorize(monthScope) }) { Text("Re-categorize") } },
+            dismissButton = { TextButton(onClick = { showRecategorizeMonth = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -344,20 +336,10 @@ private fun MonthHeader(
     val monthTitle = remember(month) { month.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)) }
     val canGoNext = month < YearMonth.now(AccountingTime.clock)
     var showMenu by remember { mutableStateOf(false) }
-    var dragOffset by remember { mutableFloatStateOf(0f) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pointerInput(month, canGoNext) {
-                detectHorizontalDragGestures(
-                    onHorizontalDrag = { _, amount -> dragOffset += amount },
-                    onDragEnd = {
-                        if (dragOffset < -60f && canGoNext) onNextMonth() else if (dragOffset > 60f) onPreviousMonth()
-                        dragOffset = 0f
-                    },
-                    onDragCancel = { dragOffset = 0f },
-                )
-            },
+            .swipeBetween(onLeft = { if (canGoNext) onNextMonth() }, onRight = onPreviousMonth),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onPreviousMonth) { Icon(Icons.Default.ChevronLeft, "Previous month") }
@@ -451,6 +433,12 @@ fun IconPickerDialog(currentKey: String?, onDismiss: () -> Unit, onSelect: (Stri
 }
 
 
+/** "Spending" or "Income" for a finished month, "… to date" for the current one. */
+private fun monthTotalLabel(type: TransactionType, finished: Boolean): String {
+    val noun = if (type == TransactionType.INCOME) "Income" else "Spending"
+    return if (finished) noun else "$noun to date"
+}
+
 @Composable
 private fun EmptySpendingCard(type: TransactionType, canGoNext: Boolean) {
     val income = type == TransactionType.INCOME
@@ -461,10 +449,7 @@ private fun EmptySpendingCard(type: TransactionType, canGoNext: Boolean) {
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                when {
-                    income -> if (canGoNext) "Income" else "Income to date"
-                    else -> if (canGoNext) "Spending" else "Spending to date"
-                },
+                monthTotalLabel(type, canGoNext),
                 style = MaterialTheme.typography.labelMedium,
             )
             Text("Rp0", style = MaterialTheme.typography.headlineMediumEmphasized)

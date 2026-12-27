@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,9 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,12 +48,12 @@ import java.time.Instant
 import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.Provider
+import net.wastu.artha.core.model.formatMinorAmount
 import net.wastu.artha.core.model.iconRes
 import net.wastu.artha.ui.GroupRecord
 import net.wastu.artha.ui.TransactionTag
 import net.wastu.artha.ui.TransactionTagKind
 import net.wastu.artha.ui.formatDate
-import net.wastu.artha.ui.formatMinorAmount
 import net.wastu.artha.ui.formatTime
 import net.wastu.artha.ui.groupNetMinor
 import net.wastu.artha.ui.theme.expenseColor
@@ -73,7 +70,6 @@ internal fun itemPriceText(raw: String): String {
 internal val StatusTagKinds = setOf(TransactionTagKind.REVERSED, TransactionTagKind.REFUND,
     TransactionTagKind.TRANSFER, TransactionTagKind.PARTIAL_REFUND)
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TagRow(tags: List<TransactionTag>) {
     if (tags.isEmpty()) return

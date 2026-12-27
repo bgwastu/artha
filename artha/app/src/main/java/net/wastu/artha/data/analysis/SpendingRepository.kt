@@ -44,26 +44,29 @@ class SpendingProjector(private val reconcile: (List<UnifiedTransaction>) -> Lis
                 tx.key to sources.distinct()
             }
         }
-        val metadata = snapshot
         val rows = matched.map { tx ->
-            val keys = aliases[tx.key].orEmpty()
-            val noteKey = if ("note:${tx.key}" in metadata.updatedAt) tx.key else keys.firstOrNull { it in metadata.userNotes }
-            val manual = keys.firstOrNull { it in metadata.manualCategories }
-            val categoryKey = manual ?: keys.firstOrNull { TransactionMetadata.category(metadata, it) != null }
-            val note = noteKey?.let { metadata.userNotes[it] }
-            val typeName = (listOf(tx.key) + keys).firstNotNullOfOrNull { metadata.typeOverrides[it] }
-            val edit = EditInput(note, categoryKey?.let { metadata.categories[it] }, manual != null, categoryKey?.let { metadata.reasons[it] }, typeName)
+            val keys = aliases.getValue(tx.key) // Starts with the row's own key.
+            val noteKey = if ("note:${tx.key}" in snapshot.updatedAt) tx.key else keys.firstOrNull { it in snapshot.userNotes }
+            val manual = keys.firstOrNull { it in snapshot.manualCategories }
+            val categoryKey = manual ?: keys.firstOrNull { snapshot.shownCategory(it) != null }
+            val edit = EditInput(noteKey?.let { snapshot.userNotes[it] }, categoryKey?.let { snapshot.categories[it] },
+                manual != null, categoryKey?.let { snapshot.reasons[it] }, keys.firstNotNullOfOrNull { snapshot.typeOverrides[it] })
             rowCache[tx.key]?.takeIf { it.first == edit }?.let { return@map it.second }
-            tx.copy(userNote = note,
-                typeOverride = (listOf(tx.key) + keys).firstNotNullOfOrNull { metadata.typeOverrides[it] }?.let { runCatching { TransactionType.valueOf(it) }.getOrNull() },
-                category = categoryKey?.let { metadata.categories[it] } ?: interestCategory(tx),
-                classificationIsManual = manual != null,
-                aiReasoning = edit.reason ?: "").also { rowCache[tx.key] = edit to it }
+            tx.copy(userNote = edit.note,
+                typeOverride = edit.type?.let { runCatching { TransactionType.valueOf(it) }.getOrNull() },
+                category = edit.category ?: interestCategory(tx),
+                classificationIsManual = edit.manual,
+                aiReasoning = edit.reason.orEmpty()).also { rowCache[tx.key] = edit to it }
         }
         return SpendingState.Ready(rows, raw.filterNot(ProviderObservations::isObservation).groupingBy { it.provider }.eachCount()).also {
             lastSnapshot = snapshot; lastProjection = it
         }
     }
+}
+
+/** Old rule output stays stored for recovery, but is no longer presented as a category. */
+private fun AnalysisSnapshot.shownCategory(key: String): String? = categories[key]?.takeUnless {
+    key !in manualCategories && reasons[key]?.startsWith("Local provider and merchant rule") == true
 }
 
 /** Bank interest is always interest income; there is nothing for a model or the user to decide. */

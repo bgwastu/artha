@@ -94,17 +94,14 @@ class ArthaApplication : Application() {
                         providerPreferences.recordJagoPinCheck(JagoPinStatus.VERIFIED, "Bank Jago accepted the PIN")
                     JagoScreenSync.Result.WRONG_PIN ->
                         providerPreferences.recordJagoPinCheck(JagoPinStatus.WRONG, "Bank Jago rejected the PIN")
-                    JagoScreenSync.Result.UNLOCK_FAILED ->
-                        providerPreferences.recordJagoPinCheck(JagoPinStatus.UNVERIFIED, "Could not reach Bank Jago's PIN screen")
-                    JagoScreenSync.Result.ABORTED ->
-                        providerPreferences.recordJagoPinCheck(JagoPinStatus.UNVERIFIED, "The last unlock stopped before Bank Jago's PIN screen appeared")
-                    JagoScreenSync.Result.JAGO_EXITED ->
-                        providerPreferences.recordJagoPinCheck(JagoPinStatus.UNVERIFIED, "Bank Jago closed itself while unlocking")
-                    // A skipped run says nothing about the PIN, so it never replaces a verdict already reached.
-                    JagoScreenSync.Result.SKIPPED_SCREEN_OFF -> noteSkippedPinCheck("The screen was off. Turn it on and try again")
-                    JagoScreenSync.Result.SKIPPED_JAGO_IN_USE -> noteSkippedPinCheck("Bank Jago is open on the screen. Close it and try again")
-                    JagoScreenSync.Result.SKIPPED_NOT_INSTALLED -> noteSkippedPinCheck("Bank Jago is not installed")
-                    JagoScreenSync.Result.ROOT_UNAVAILABLE -> noteSkippedPinCheck("Root access and Android 13 are needed")
+                    // These say nothing about the PIN, so they never replace a verdict already reached.
+                    JagoScreenSync.Result.UNLOCK_FAILED -> noteUnansweredPinCheck("Could not reach Bank Jago's PIN screen")
+                    JagoScreenSync.Result.ABORTED -> noteUnansweredPinCheck("The last unlock stopped before Bank Jago's PIN screen appeared")
+                    JagoScreenSync.Result.JAGO_EXITED -> noteUnansweredPinCheck("Bank Jago closed itself while unlocking")
+                    JagoScreenSync.Result.SKIPPED_SCREEN_OFF -> noteUnansweredPinCheck("The screen was off. Turn it on and try again")
+                    JagoScreenSync.Result.SKIPPED_JAGO_IN_USE -> noteUnansweredPinCheck("Bank Jago is open on the screen. Close it and try again")
+                    JagoScreenSync.Result.SKIPPED_NOT_INSTALLED -> noteUnansweredPinCheck("Bank Jago is not installed")
+                    JagoScreenSync.Result.ROOT_UNAVAILABLE -> noteUnansweredPinCheck("Root access and Android 13 are needed")
                     JagoScreenSync.Result.SKIPPED_NO_PIN -> Unit
                 }
             },
@@ -137,11 +134,12 @@ class ArthaApplication : Application() {
         )
     }
 
-    private var startedActivities = 0
+    @Volatile private var startedActivities = 0
     val isAppInForeground: Boolean get() = startedActivities > 0
 
-    private fun noteSkippedPinCheck(reason: String) {
-        if (providerPreferences.jagoPinCheck.value.status == JagoPinStatus.UNVERIFIED) {
+    private fun noteUnansweredPinCheck(reason: String) {
+        val status = providerPreferences.jagoPinCheck.value.status
+        if (status != JagoPinStatus.VERIFIED && status != JagoPinStatus.WRONG) {
             providerPreferences.recordJagoPinCheck(JagoPinStatus.UNVERIFIED, reason)
         }
     }
@@ -154,33 +152,39 @@ class ArthaApplication : Application() {
     private suspend fun syncCloudAfterChanges() {
         merge(
             analysisStore.snapshot.drop(1).map {},
-            spending.state.filterIsInstance<SpendingState.Ready>().distinctUntilChangedBy { it.transactions.size }.drop(1).map {},
+            spending.state.filterIsInstance<SpendingState.Ready>().distinctUntilChangedBy { it.transactions }.drop(1).map {},
         ).debounce(CLOUD_SYNC_DELAY_MILLIS).collect { cloudSync.sync() }
     }
 
     /**
      * [interactive] is for a sync a person just asked for (it may unlock Bank Jago on a hidden display);
-     * the API, notifications, widgets and the periodic job leave it off and only read saved history.
+     * notifications, widgets and the periodic job leave it off and only read saved history.
      */
-    fun syncInBackground(provider: Provider? = null, force: Boolean = false, interactive: Boolean = false): Job =
-        applicationScope.launch {
-            if (BuildConfig.DEMO) return@launch
-            try {
-                if (!rootAccess.verify()) return@launch
-                transactionAlerts.around {
-                    if (provider != null) ingestion.syncProvider(provider, interactive) else ingestion.ingestAll(force = force)
-                }
-                AnalysisWidgetProvider.triggerUpdate(this@ArthaApplication)
-                TransactionsWidgetProvider.triggerUpdate(this@ArthaApplication)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val message = e.message?.takeIf { it.isNotBlank() } ?: "Sync failed"
-                for (p in provider?.let { listOf(it) } ?: providerPreferences.importEnabled.value) {
-                    providerPreferences.recordSyncError(p, message)
-                }
+    fun syncInBackground(provider: Provider? = null, interactive: Boolean = false): Job =
+        applicationScope.launch { runSync(provider, interactive) }
+
+    /** Imports one provider, or every stale one, and returns a single provider's summary (null if nothing ran). */
+    private suspend fun runSync(provider: Provider?, interactive: Boolean = false): String? {
+        if (BuildConfig.DEMO) return null
+        return try {
+            if (!rootAccess.verify()) return null
+            val summary = transactionAlerts.around {
+                if (provider != null) ingestion.syncProvider(provider, interactive)
+                else { ingestion.ingestAll(force = false); null }
             }
+            AnalysisWidgetProvider.triggerUpdate(this)
+            TransactionsWidgetProvider.triggerUpdate(this)
+            summary
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = e.message?.takeIf { it.isNotBlank() } ?: "Sync failed"
+            for (p in provider?.let { listOf(it) } ?: providerPreferences.importEnabled.value) {
+                providerPreferences.recordSyncError(p, message)
+            }
+            "Unavailable: $message"
         }
+    }
 
     private val pendingNotificationSyncs = ConcurrentHashMap<Provider, Job>()
 
@@ -195,7 +199,7 @@ class ArthaApplication : Application() {
         pendingNotificationSyncs.remove(provider)?.cancel()
         pendingNotificationSyncs[provider] = applicationScope.launch {
             kotlinx.coroutines.delay(NOTIFICATION_SYNC_DELAY_MILLIS)
-            syncInBackground(provider, force = true).join()
+            syncInBackground(provider).join()
         }
     }
 
@@ -206,15 +210,17 @@ class ArthaApplication : Application() {
     suspend fun refreshGojekNow(): String {
         if (BuildConfig.DEMO) return "GoPay up to date"
         return try {
-            val goesEnabled = providerPreferences.importEnabled.value.contains(Provider.GOJEK)
-            when (gojekFlash.run(goesEnabled, ignoreCooldown = true)) {
-                GojekScreenSync.Result.FLASHED ->
-                    joinThenSummary(syncInBackground(Provider.GOJEK, force = true)) ?: "GoPay refreshed"
-                GojekScreenSync.Result.QUIET, GojekScreenSync.Result.ABORTED ->
-                    joinThenSummary(syncInBackground(Provider.GOJEK, force = true))?.takeIf { it.isNotBlank() } ?: "GoPay up to date"
+            val enabled = Provider.GOJEK in providerPreferences.importEnabled.value
+            when (gojekFlash.run(enabled, ignoreCooldown = true)) {
+                GojekScreenSync.Result.FLASHED -> runSync(Provider.GOJEK) ?: "GoPay refreshed"
+                GojekScreenSync.Result.QUIET -> runSync(Provider.GOJEK) ?: "GoPay up to date"
+                // What the walk read before stopping is still imported.
+                GojekScreenSync.Result.ABORTED -> runSync(Provider.GOJEK)?.takeIf { it.startsWith("Unavailable") }
+                    ?: "GoPay refresh stopped early. Try again"
                 GojekScreenSync.Result.SKIPPED_SCREEN_OFF -> "Turn the screen on, then try again"
                 GojekScreenSync.Result.SKIPPED_GOJEK_IN_USE -> "Close Gojek, then try again"
-                GojekScreenSync.Result.SKIPPED -> "Gojek import is disabled. Enable it in provider details"
+                GojekScreenSync.Result.SKIPPED ->
+                    if (enabled) "Gojek is not installed" else "Gojek import is disabled. Enable it in provider details"
                 GojekScreenSync.Result.ROOT_UNAVAILABLE -> "Root access unavailable. Allow root, then try again"
                 GojekScreenSync.Result.BUSY -> "A GoPay refresh is already running"
                 GojekScreenSync.Result.SKIPPED_COOLDOWN -> "GoPay already refreshed recently"
@@ -226,22 +232,11 @@ class ArthaApplication : Application() {
             "GoPay refresh failed. Try again"
         }
     }
-    private suspend fun joinThenSummary(job: Job): String? {
-        job.join()
-        return try {
-            getSharedPreferences("provider_visibility", MODE_PRIVATE)
-                .getString("GOJEK_last_summary", null)
-        } catch (e: Exception) {
-            ArthaLog.w("Artha", "Could not read the GoPay refresh summary", e)
-            null
-        }
-    }
-
 
     fun syncInBackgroundIfStale() {
         val anyStale = providerPreferences.importEnabled.value.any { providerPreferences.isStale(it) }
         if (anyStale) {
-            syncInBackground(force = false)
+            syncInBackground()
         }
     }
 

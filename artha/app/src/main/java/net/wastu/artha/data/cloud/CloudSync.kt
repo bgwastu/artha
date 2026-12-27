@@ -54,7 +54,7 @@ class CloudSync(
     private val token = StoredSecret(prefs, "artha_cloud_sync_key", "device_token")
     private val stateFile = SyncStateFile(File(context.filesDir, "cloud-sync.json"))
     private val mutex = Mutex()
-    private var offer: LinkOffer? = null
+    @Volatile private var offer: LinkOffer? = null
     private val mutableStatus = MutableStateFlow(
         CloudSyncStatus(
             url = if (enabled) prefs.getString(URL, null) else null,
@@ -98,6 +98,7 @@ class CloudSync(
             prefs.edit { remove(LAST_SYNCED) }
             stateFile.delete()
             if (savedKey() == null) secret.save("")
+            if (!isToken(token.read())) token.save("")
             mutableStatus.value = CloudSyncStatus()
         }
     }
@@ -119,6 +120,8 @@ class CloudSync(
                 }
                 if (reply.status == 200) return finishLink(pairing.url, offer, reply.body)
             }
+            // Cancelled or replaced while the last poll was out: leave the screen as it is.
+            if (this.offer !== offer) return
             if (shown < CODES - 1) showCode(pairing.url)
         }
         mutableStatus.update { it.copy(pairing = it.pairing?.copy(expired = true)) }
@@ -130,7 +133,8 @@ class CloudSync(
 
     fun cancelLink() {
         offer = null
-        mutableStatus.update { CloudSyncStatus(lastSyncedAt = it.lastSyncedAt) }
+        // Only a code still on screen: linking may have finished and turned sync on meanwhile.
+        mutableStatus.update { if (it.pairing == null) it else CloudSyncStatus(lastSyncedAt = it.lastSyncedAt) }
     }
 
     /** Reads a scanned code. The person confirms the device's name before [link] sends it the key. */
@@ -277,9 +281,11 @@ class CloudSync(
         throw SyncException("Your sync Worker sent an unreadable list of devices", e)
     }
 
-    private fun deviceName(): String =
+    /** Cleaned to what the Worker accepts; anything longer or blank is refused. */
+    private fun deviceName(): String = cleanName(
         runCatching { Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()
-            ?.takeIf { it.isNotBlank() } ?: Build.MODEL ?: "Phone"
+            ?.takeIf { it.isNotBlank() } ?: Build.MODEL?.takeIf { it.isNotBlank() } ?: "Phone",
+    )
 
     private fun savedKey(): SyncKey? = runCatching { SyncKey(secret.read()) }.getOrNull()
 

@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -100,10 +99,8 @@ fun TaggedTitle(
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val labelStyle = tagLabelStyle()
-    val background = MaterialTheme.colorScheme.primaryContainer
-    val foreground = MaterialTheme.colorScheme.onPrimaryContainer
-    val lineHeight = style.lineHeight
-    val inline = remember(tags, labelStyle, density, lineHeight) {
+    val highlight = highlightStyle()
+    val inline = remember(tags, labelStyle, density) {
         tags.mapIndexed { index, tag ->
             val width = with(density) {
                 val content = when {
@@ -119,19 +116,12 @@ fun TaggedTitle(
             }
         }.toMap()
     }
-    val text = remember(title, tags, highlightQuery, background, foreground) {
+    val text = remember(title, tags, highlightQuery, highlight) {
         buildAnnotatedString {
             tags.forEachIndexed { index, tag -> appendInlineContent("tag$index", "${tag.description}, ") }
             val start = length
             append(title)
-            if (highlightQuery.isNotBlank()) {
-                var match = title.indexOf(highlightQuery, ignoreCase = true)
-                while (match >= 0) {
-                    addStyle(SpanStyle(background = background, color = foreground, fontWeight = FontWeight.Bold),
-                        start + match, start + match + highlightQuery.length)
-                    match = title.indexOf(highlightQuery, startIndex = match + 1, ignoreCase = true)
-                }
-            }
+            addHighlights(title, highlightQuery, highlight, start)
         }
     }
     Text(text, modifier = modifier, style = style, fontWeight = fontWeight, inlineContent = inline,

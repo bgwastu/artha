@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -67,7 +66,6 @@ import net.wastu.artha.ui.components.PageScaffold
 import net.wastu.artha.ui.components.QrCode
 import net.wastu.artha.ui.components.QrScanner
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SyncScreen(onBack: () -> Unit) {
     val context = LocalContext.current
@@ -97,8 +95,10 @@ internal fun SyncScreen(onBack: () -> Unit) {
             .onSuccess { devices = it; devicesError = null }
             .onFailure { devicesError = it.message }
         runCatching { sync.mcpLink() }
-            .onSuccess { mcpLink = it; mcpError = null; mcpBusy = false }
+            .onSuccess { mcpLink = it; mcpError = null }
             .onFailure { mcpError = it.message }
+        // A failed read must not lock the switch: turning it on asks the worker again.
+        mcpBusy = false
     }
     fun toast(message: String?) = Toast.makeText(context, message ?: "Something went wrong", Toast.LENGTH_LONG).show()
 

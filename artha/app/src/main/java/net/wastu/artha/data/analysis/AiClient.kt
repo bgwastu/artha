@@ -43,7 +43,7 @@ object AiClient {
         val base = baseUrl.trim().trimEnd('/')
         val uri = URI(base)
         require(uri.host != null && uri.userInfo == null) { "Enter a valid AI provider URL." }
-        require(uri.scheme == "https" || uri.scheme == "http" && uri.host in setOf("localhost", "127.0.0.1", "::1")) { "AI providers require HTTPS." }
+        require(uri.scheme == "https" || uri.scheme == "http" && uri.host in setOf("localhost", "127.0.0.1", "[::1]")) { "AI providers require HTTPS." }
         require(uri.query == null && uri.fragment == null) { "Use the provider base URL without a query or fragment." }
         return when {
             base.endsWith("/chat/completions") -> base
@@ -123,8 +123,6 @@ object AiClient {
     internal suspend fun chat(
         config: AiConfig,
         messages: JSONArray,
-        tools: JSONArray? = null,
-        toolChoice: String? = null,
         responseFormat: JSONObject? = null,
         readTimeoutMs: Int = 30_000,
     ): JSONObject = suspendCancellableCoroutine { continuation ->
@@ -141,7 +139,6 @@ object AiClient {
                 connection.setRequestProperty("Authorization", "Bearer ${config.apiKey}")
                 connection.setRequestProperty("Content-Type", "application/json")
                 val body = JSONObject().put("model", config.model).put("messages", messages)
-                if (tools != null) body.put("tools", tools).put("tool_choice", toolChoice ?: "auto")
                 if (responseFormat != null) body.put("response_format", responseFormat)
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                 if (connection.responseCode !in 200..299) throw httpFailure(connection)

@@ -146,7 +146,7 @@ class GojekOrderReader(private val files: RootFileReader, private val screen: Go
                     // The gateway rejects unsigned requests for every gopayapi host; further live
                     // calls would each repeat the same rejections within the 60s import window.
                     gatewayEnforced = true
-                    if (!screenContributed) rows.issue("GoPay live history refresh unavailable; screen history kept")
+                    if (!screenContributed) rows.issue("GoPay live history refresh unavailable; cached history kept")
                 } else {
                     rows.issue(e)
                 }
@@ -188,9 +188,8 @@ class GojekOrderReader(private val files: RootFileReader, private val screen: Go
         if (cachedPayments && !historyComplete && !screenContributed) {
             rows.issue("Cached GoPay history covers only pages previously opened in Gojek")
         }
-        // A clean failure with no rows still throws ProviderReadException to the caller.
-        return try { rows.finish().sortedByDescending { it.occurredAt } }
-        catch (e: PartialImportException) { e.transactions.sortedByDescending { it.occurredAt } }
+        // Warnings travel with the rows as PartialImportException; a failure with no rows throws the provider error.
+        return rows.finish().sortedByDescending { it.occurredAt }
     }
 
     private inline fun <T> MutableMap<String, String>.measure(field: String, read: () -> T): T {
@@ -257,7 +256,7 @@ class GojekOrderReader(private val files: RootFileReader, private val screen: Go
         val base = "/data/data/com.gojek.app/shared_prefs"
         val paths = listOf("goto-scp-login.xml", "AuthPreferences.xml", "gojek-identity-sso.xml", "network_persistence.xml").map { "$base/$it" }
         val snapshot = files.stableBatch(paths)
-        fun preferences(name: String): Map<String, String> = snapshot["$base/$name"]?.let(GojekProviderParser::preferences).orEmpty()
+        fun preferences(name: String): Map<String, String> = snapshot["$base/$name"]?.let { parseSharedPreferences(it, "Gojek") }.orEmpty()
         val encrypted = preferences("goto-scp-login.xml")["key_scp_login_access_token"]
             ?: throw ProviderReadException(AccountStatus.NEEDS_LOGIN, "Gojek login data is missing. Open Gojek and log in again.")
         val token = GojekProviderParser.decryptAccessToken(encrypted)
@@ -290,23 +289,24 @@ class GojekOrderReader(private val files: RootFileReader, private val screen: Go
         val remaining = TimeUnit.SECONDS.toNanos(60) - (now - started)
         if (remaining <= 0) throw ProviderReadException(AccountStatus.ERROR, "GoPay history reached the import time limit; valid payments are retained")
         val deadline = now + minOf(remaining, TimeUnit.SECONDS.toNanos(20))
+        fun timeout(maxMillis: Int) = remainingTimeoutMillis(deadline, maxMillis, "GoPay history request exceeded the time limit; valid payments are retained")
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = false
-            connectTimeout = GojekProviderParser.remainingTimeoutMillis(deadline, 10_000)
-            readTimeout = GojekProviderParser.remainingTimeoutMillis(deadline, 15_000)
+            connectTimeout = timeout(10_000)
+            readTimeout = timeout(15_000)
             headers.forEach { (name, value) -> setRequestProperty(name, value) }
         }
         try {
             fun checkpoint() {
                 checkActive()
-                connection.readTimeout = GojekProviderParser.remainingTimeoutMillis(deadline, 15_000)
+                connection.readTimeout = timeout(15_000)
             }
             checkpoint()
             val code = connection.responseCode
             checkpoint()
             requireGojekSuccess(code, connection)
-            val body = GojekProviderParser.readBounded(connection.inputStream, ::checkpoint)
+            val body = connection.inputStream.readBounded(GojekProviderParser.TOO_LARGE, ::checkpoint, ::checkpoint)
             return GojekProviderParser.decodeBody(body, connection.contentEncoding.orEmpty(), ::checkpoint)
         } finally { connection.disconnect() }
     }
@@ -388,7 +388,7 @@ class GojekOrderReader(private val files: RootFileReader, private val screen: Go
         const val MAX_CACHE_ENTRIES = 1000
         const val MAX_PAGES = 50
         const val MAX_DETAILS = 20
-        val GOPAY_BANK_CODES = setOf("GPD01", "GPD05", "GPC02")
+        val GOPAY_BANK_CODES = setOf("GPD01", "GPD05")
     }
 }
 

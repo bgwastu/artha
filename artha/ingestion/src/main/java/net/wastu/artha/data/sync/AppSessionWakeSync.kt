@@ -19,8 +19,7 @@ class AppSessionWakeSync(
 ) {
     suspend fun wakeShopee(): Boolean = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < 33 || shouldAbort() || !isInteractive()) return@withContext false
-        val installed = sh("pm path com.shopee.id 2>/dev/null")
-        if (installed == null || installed.none { it.startsWith("package:") }) return@withContext false
+        if (reader.isPackageInstalled("com.shopee.id") != true) return@withContext false
         // Shopee only opens on the hidden display while activities are forced resizable; the user's own value comes back after.
         val resizable = sh("settings get global force_resizable_activities")?.firstOrNull()?.trim()
         sh("settings put global force_resizable_activities 1")
@@ -42,8 +41,7 @@ class AppSessionWakeSync(
 
     suspend fun wakeGrab(): Boolean = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < 33 || shouldAbort() || !isInteractive()) return@withContext false
-        val installed = sh("pm path com.grabtaxi.passenger 2>/dev/null")
-        if (installed == null || installed.none { it.startsWith("package:") }) return@withContext false
+        if (reader.isPackageInstalled("com.grabtaxi.passenger") != true) return@withContext false
         wake(
             pkg = "com.grabtaxi.passenger",
             component = "com.grabtaxi.passenger/com.grab.pax.newface.common.alias.DefaultLauncherAlias",
@@ -67,7 +65,7 @@ class AppSessionWakeSync(
         targetPath: String,
         maxWaitSeconds: Int,
     ): Boolean {
-        if (isResumedOnDisplay0(pkg)) return false
+        if (reader.isResumedOnDisplay0(pkg)) return false
         val mtimeBefore = fileMtime(targetPath)
 
         sh("am force-stop $pkg")
@@ -79,7 +77,7 @@ class AppSessionWakeSync(
 
             val iterations = (maxWaitSeconds * 1000) / 400
             for (i in 0 until iterations) {
-                if (shouldAbort() || !isInteractive() || isResumedOnDisplay0(pkg)) break
+                if (shouldAbort() || !isInteractive() || reader.isResumedOnDisplay0(pkg)) break
                 delay(400)
                 val mtimeAfter = fileMtime(targetPath)
                 if (mtimeAfter != null && mtimeAfter != mtimeBefore) {
@@ -91,15 +89,9 @@ class AppSessionWakeSync(
         } finally {
             withContext(NonCancellable) {
                 session.close()
-                if (!isResumedOnDisplay0(pkg)) sh("am force-stop $pkg")
+                if (!reader.isResumedOnDisplay0(pkg)) sh("am force-stop $pkg")
             }
         }
-    }
-
-    private suspend fun isResumedOnDisplay0(pkg: String): Boolean {
-        val escapedPkg = pkg.replace(".", "\\.")
-        return sh("dumpsys activity activities | awk '/^Display #/ { d = \$2 } /topResumedActivity=/ && /$escapedPkg/ && d == \"#0\" { n++ } END { print n + 0 }'")
-            ?.firstOrNull()?.trim()?.toIntOrNull()?.let { it > 0 } ?: false
     }
 
     private suspend fun fileMtime(path: String): Long? =

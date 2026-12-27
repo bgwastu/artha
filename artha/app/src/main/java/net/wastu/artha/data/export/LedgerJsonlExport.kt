@@ -2,25 +2,24 @@ package net.wastu.artha.data.export
 
 import java.time.Instant
 import net.wastu.artha.core.model.Provider
+import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
 import net.wastu.artha.data.analysis.AnalysisSnapshot
-import net.wastu.artha.data.analysis.SpendingProjector
-import net.wastu.artha.data.ledger.ProviderObservations
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Manual export for offline analysis; one JSON object per line (JSONL). */
+/**
+ * Manual export for backup and offline analysis; one JSON object per line (JSONL). Rows are the raw ledger
+ * facts, so importing a file restores exactly what was saved; reconciliation runs again on the phone.
+ */
 object LedgerJsonlExport {
     const val VERSION = 2
 
     fun build(rawLedger: List<UnifiedTransaction>, snapshot: AnalysisSnapshot, exportedAt: Instant): String {
-        val ready = SpendingProjector().project(rawLedger, snapshot)
-        val counts = Provider.entries.associateWith { provider ->
-            rawLedger.count { it.provider == provider && !ProviderObservations.isObservation(it) }
-        }
+        val counts = Provider.entries.associateWith { provider -> rawLedger.count { it.provider == provider } }
         val lines = buildList {
-            add(metaLine(ready.transactions.size, counts, snapshot, exportedAt))
-            ready.transactions.forEach { add(transactionLine(it, snapshot)) }
+            add(metaLine(rawLedger.size, counts, snapshot, exportedAt))
+            rawLedger.forEach { add(transactionLine(it, snapshot)) }
         }
         return lines.joinToString("\n") + "\n"
     }
@@ -53,7 +52,11 @@ object LedgerJsonlExport {
         .toString()
 
     private fun transactionLine(tx: UnifiedTransaction, snapshot: AnalysisSnapshot): String {
-        val reason = snapshot.reasons[tx.key].orEmpty().ifBlank { tx.aiReasoning.orEmpty() }
+        val key = tx.key
+        val reason = snapshot.reasons[key].orEmpty().ifBlank { tx.aiReasoning.orEmpty() }
+        val override = snapshot.typeOverrides[key]?.let { name -> TransactionType.entries.firstOrNull { it.name == name } }
+        // A note the user removed stays removed.
+        val note = snapshot.userNotes[key] ?: tx.userNote.takeUnless { "note:$key" in snapshot.updatedAt }
         return JSONObject()
             .put("record", "transaction")
             .put("key", tx.key)
@@ -71,10 +74,10 @@ object LedgerJsonlExport {
             .put("isReversal", tx.isReversal)
             .put("isConfirmed", tx.isConfirmed)
             .put("canonicalKey", tx.canonicalKey)
-            .put("type", tx.type.name)
-            .put("category", tx.category)
-            .put("userNote", tx.userNote)
-            .put("classificationIsManual", tx.classificationIsManual)
+            .put("type", (override ?: tx.type).name)
+            .put("category", snapshot.categories[key] ?: tx.category)
+            .put("userNote", note)
+            .put("classificationIsManual", tx.classificationIsManual || key in snapshot.manualCategories)
             .put("aiReasoning", reason)
             .put("rawPayload", tx.rawPayload)
             .toString()

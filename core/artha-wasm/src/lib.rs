@@ -113,7 +113,9 @@ impl Client {
 }
 
 fn kind_named(name: &str) -> Result<TransactionType, JsError> {
-    TransactionType::from_name(name).ok_or_else(|| JsError::new("Choose EXPENSE or INCOME"))
+    TransactionType::from_name(name)
+        .filter(|kind| *kind != TransactionType::Transfer)
+        .ok_or_else(|| JsError::new("Choose EXPENSE or INCOME"))
 }
 
 /// The QR code this browser shows until a phone that already syncs scans it.

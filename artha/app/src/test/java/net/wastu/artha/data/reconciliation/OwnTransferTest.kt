@@ -4,7 +4,9 @@ import java.time.Instant
 import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.Money
 import net.wastu.artha.core.model.Provider
+import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +37,8 @@ class OwnTransferTest {
         val out = gopay("b1", "PP_DIRECT_DEBIT_BANK_TRANSFER", 55_000_00)
         val deposit = jago("d1", Direction.CREDIT, 55_000_00, "TFC72", "", at.plusSeconds(40), "Deposit From Gopay")
         assertFalse(spending(listOf(out, deposit), out.key))
+        // Its own money arriving is not income either.
+        assertEquals(TransactionType.TRANSFER, LedgerReconciler.reconcileLedger(listOf(out, deposit)).first { it.key == deposit.key }.type)
         // Same transfer with no matching deposit may have gone to someone else: it stays spending.
         assertTrue(spending(listOf(out), out.key))
         // A deposit outside the window or of another amount is not evidence.
@@ -59,5 +63,7 @@ class OwnTransferTest {
     @Test fun pocketMovesStayTransfers() {
         val pocket = jago("p1", Direction.DEBIT, 20_000_00, "SAD01", "", description = "GoPay Tabungan")
         assertFalse(spending(listOf(pocket), pocket.key))
+        // A pocket move is not wallet funding, whatever the pocket is called.
+        assertFalse(LedgerReconciler.reconcileLedger(listOf(pocket)).single().rawPayload.contains("isWalletFunding"))
     }
 }

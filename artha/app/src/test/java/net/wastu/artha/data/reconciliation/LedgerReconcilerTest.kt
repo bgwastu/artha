@@ -207,6 +207,24 @@ class LedgerReconcilerTest {
     }
 
     @Test
+    fun aSharedReferenceSettlesFirstAndTheOtherOrderStaysCounted() {
+        fun order(id: String, time: Instant) = UnifiedTransaction(
+            Provider.GOJEK, "gopay:$id", Direction.DEBIT, Money(35_000_00L), time, "GoFood $id",
+            """{"origin":"gopay-order-history","orderNumber":"$id","paymentStatus":"COMPLETED","paymentDirection":"DEBIT",""" +
+                """"paymentAmountMinor":3500000,"paymentCurrency":"IDR","paymentTimestamp":"$time","paymentEvidence":"settled-wallet-history"}""",
+        )
+        val paidAt = Instant.parse("2026-10-12T03:00:00Z")
+        val bank = UnifiedTransaction(Provider.JAGO, "jago:pay", Direction.DEBIT, Money(35_000_00L), paidAt, "GoPay",
+            """{"code":"PSD02","fields":{"f6":"GP-7"}}""")
+        // The other order is nearer in time, but it has no bank charge of its own.
+        val rows = LedgerReconciler.reconcileLedger(
+            listOf(order("GP-7", paidAt.minusSeconds(2 * 86_400)), order("GP-8", paidAt.minusSeconds(60)), bank))
+        assertEquals(2, rows.size)
+        assertEquals("gopay:GP-7", rows.single { it.canonicalKey == bank.key }.providerTransactionId)
+        assertTrue(rows.single { it.providerTransactionId == "gopay:GP-8" }.isConfirmed)
+    }
+
+    @Test
     fun jagoEWalletTopUpsAreIdentifiedAsWalletFunding() {
         val topUp = UnifiedTransaction(
             provider = Provider.JAGO,

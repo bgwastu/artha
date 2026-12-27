@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -35,7 +34,6 @@ import net.wastu.artha.core.log.LogEntry
 import net.wastu.artha.ui.components.PageScaffold
 
 /** What Artha did and why, newest first, so a surprise (such as Bank Jago asking to verify) can be traced. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ActivityLogScreen(onBack: () -> Unit) {
     val context = LocalContext.current

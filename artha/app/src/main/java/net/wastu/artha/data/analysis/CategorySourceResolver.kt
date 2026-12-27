@@ -6,7 +6,7 @@ import net.wastu.artha.core.model.UnifiedTransaction
 
 /** Where one payment stands in AI categorization. Queues, counts and labels all derive from [categoryStatus]. */
 enum class CategoryStatus {
-    /** Income, transfers and other rows that are not spending. */
+    /** Transfers, other currencies, and income the AI has not labeled: automatic runs leave these alone. */
     NOT_SPENDING,
     MANUAL,
     /** No category, reason or pick yet. The only status automatic runs pick up. */
@@ -15,7 +15,7 @@ enum class CategoryStatus {
     STALE,
     AI,
     MERCHANT,
-    /** The AI was 90% sure or less, or answered Uncategorized. */
+    /** The AI was 90% sure or less. */
     REVIEW,
     FAILED,
 }
@@ -26,7 +26,7 @@ fun categoryStatus(
     snapshot: AnalysisSnapshot,
     fingerprint: () -> String? = { AiCategorization.fingerprint(tx, snapshot) },
 ): CategoryStatus {
-    if (!tx.isExpense) return CategoryStatus.NOT_SPENDING
+    if (!tx.isExpense && !tx.isIncome) return CategoryStatus.NOT_SPENDING
     if (tx.classificationIsManual || tx.key in snapshot.manualCategories) return CategoryStatus.MANUAL
     val record = snapshot.aiRecords[tx.key]
     if (record?.failure != null) return CategoryStatus.FAILED
@@ -37,10 +37,11 @@ fun categoryStatus(
     val fromAi = reason?.startsWith(AI_REASON_PREFIX) == true
     val fromMerchant = reason?.startsWith(MERCHANT_REASON_PREFIX) == true
     if (!fromAi && !fromMerchant) {
+        // Income is only categorized when the user asks, so unlabeled income never joins the queues.
+        if (tx.isIncome) return CategoryStatus.NOT_SPENDING
         return if (tx.key !in snapshot.categories && ownReason == null) CategoryStatus.NEW else CategoryStatus.STALE
     }
     if (fromMerchant) return CategoryStatus.MERCHANT
-    // Changed evidence goes back to the model before an old answer is judged.
     if (ownReason != null && record?.fingerprint != fingerprint()) return CategoryStatus.STALE
     return CategoryStatus.AI
 }

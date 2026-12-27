@@ -19,16 +19,6 @@ data class Money(val amountMinor: Long, val currencyCode: String = "IDR") {
         require(currencyCode.length == 3 && currencyCode == currencyCode.uppercase())
         require(Currency.getInstance(currencyCode).defaultFractionDigits >= 0)
     }
-
-    companion object {
-        /** The first UI accepts whole rupiah; 1 rupiah = 100 ISO IDR minor units. */
-        fun fromRupiah(input: String): Money? {
-            if (input.isEmpty() || !input.all { it in '0'..'9' }) return null
-            val rupiah = input.toLongOrNull() ?: return null
-            if (rupiah <= 0 || rupiah > Long.MAX_VALUE / 100) return null
-            return Money(rupiah * 100)
-        }
-    }
 }
 
 data class UnifiedTransaction(

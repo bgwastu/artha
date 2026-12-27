@@ -16,9 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LoadingIndicator
@@ -40,7 +38,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.model.iconRes
-import net.wastu.artha.data.analysis.CategoryProgress
 import net.wastu.artha.data.attention.forSource
 import net.wastu.artha.ui.ArthaViewModel
 import net.wastu.artha.ui.ImportMode
@@ -48,7 +45,6 @@ import net.wastu.artha.ui.SourceCoverage
 import net.wastu.artha.ui.components.PageScaffold
 import net.wastu.artha.ui.components.collectOrDefault
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SourcesScreen(
     enabled: Set<Provider> = Provider.entries.toSet(),
@@ -63,8 +59,6 @@ fun SourcesScreen(
     val importEnabled by viewModel?.importEnabled.collectOrDefault(Provider.entries.toSet())
     val diagnostics by viewModel?.providerDiagnostics.collectOrDefault(emptyMap())
     val importing by viewModel?.syncingProvider.collectOrDefault(syncingProvider)
-    val categoryAutomation by viewModel?.categoryAutomation.collectOrDefault(null)
-    val categoryProgress by viewModel?.categoryProgress.collectOrDefault(CategoryProgress())
     val importMode by viewModel?.importMode.collectOrDefault(ImportMode.IDLE)
     val importBusy = importMode != ImportMode.IDLE
     val manualImport = importMode == ImportMode.MANUAL

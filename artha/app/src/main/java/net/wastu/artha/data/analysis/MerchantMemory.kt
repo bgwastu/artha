@@ -2,6 +2,7 @@ package net.wastu.artha.data.analysis
 
 import java.util.Locale
 import net.wastu.artha.core.model.UnifiedTransaction
+import net.wastu.artha.data.ingestion.optText
 import org.json.JSONObject
 
 object MerchantMemory {
@@ -10,22 +11,31 @@ object MerchantMemory {
         "Generic Jago payment",
         "Gopay Tabungan Transaction",
     )
+    internal val reversalMarker = Regex("(?i)\\s*\\(reversed\\)\\s*")
+    internal val qrisSuffix = Regex("(?i)\\s*-\\s*qr?is\\s*$")
+    /** A terminal or outlet code such as " JAK0922" at the end of a name. */
+    internal val terminalNumberSuffix = Regex("(?i)\\s+[a-z]{0,3}\\d{3,6}\\s*$")
+    private val qrisPrefix = Regex("(?i)^qris\\s*[-:]?\\s*")
+    private val spacedDash = Regex("\\s+-\\s+")
+    private val spaces = Regex("\\s+")
+    private val deliveryPlatforms = listOf("gofood", "grabfood", "shopeefood")
 
-    private fun isUnusableMerchant(raw: String): Boolean {
+    /** Values importers store as merchant evidence that describe nothing. */
+    internal fun isUnusableMerchant(raw: String): Boolean {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return true
         if (unusablePatterns.any { trimmed.contains(it, ignoreCase = true) }) return true
-        if (trimmed.equals("GoPay", ignoreCase = true) || trimmed.equals("GOPAY_SAVINGS_TRANSACTION", ignoreCase = true)) return true
-        return false
+        return trimmed.equals("GoPay", ignoreCase = true) || trimmed.equals("GOPAY_SAVINGS_TRANSACTION", ignoreCase = true)
     }
 
     fun rawMerchant(tx: UnifiedTransaction): String? {
         val payload = runCatching { JSONObject(tx.rawPayload) }.getOrNull()
-        val fromPayload = payload?.optString("merchantName")?.takeIf { it.isNotBlank() }
-            ?: (if (tx.isQris || payload?.optBoolean("isQris") == true) payload?.optString("localized")?.takeIf { it.isNotBlank() } else null)
-            ?: payload?.optString("counterpart")?.takeIf { it.isNotBlank() }
-            ?: payload?.optString("shopName")?.takeIf { it.isNotBlank() }
-            ?: payload?.optString("restaurantName")?.takeIf { it.isNotBlank() }
+        fun field(name: String) = payload?.optText(name)?.takeIf { it.isNotBlank() }
+        val fromPayload = field("merchantName")
+            ?: (if (tx.isQris || payload?.optBoolean("isQris") == true) field("localized") else null)
+            ?: field("counterpart")
+            ?: field("shopName")
+            ?: field("restaurantName")
         val candidate = fromPayload ?: tx.description
         return candidate.trim().takeIf { it.isNotBlank() }
     }
@@ -38,32 +48,28 @@ object MerchantMemory {
         return cleaned.ifBlank { null }
     }
 
-    fun merchantKey(tx: UnifiedTransaction): String? {
-        val display = displayMerchant(tx) ?: return null
-        return display.lowercase(Locale.ROOT).trim().takeIf { it.isNotBlank() }
-    }
+    fun merchantKey(tx: UnifiedTransaction): String? = displayMerchant(tx)?.let(::keyOf)
+
+    private fun keyOf(display: String): String? = display.lowercase(Locale.ROOT).trim().takeIf { it.isNotBlank() }
 
     private fun cleanMerchantName(raw: String): String {
         var text = raw.trim()
-        text = text.replace(Regex("(?i)\\s*\\(reversed\\)\\s*"), "").trim()
-        text = text.replace(Regex("(?i)^qris\\s*[-:]?\\s*"), "").trim()
-        text = text.replace(Regex("(?i)\\s*-\\s*qr?is\\s*$"), "").trim()
+        text = text.replace(reversalMarker, "").trim()
+        text = text.replace(qrisPrefix, "").trim()
+        text = text.replace(qrisSuffix, "").trim()
 
-        val parts = text.split(Regex("\\s+-\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        val parts = text.split(spacedDash).map { it.trim() }.filter { it.isNotBlank() }
         if (parts.size >= 2) {
             val prefix = parts[0]
-            val isDeliveryPlatform = listOf("gofood", "grabfood", "shopeefood").any { prefix.equals(it, ignoreCase = true) }
-            text = if (isDeliveryPlatform && parts.size >= 2) {
-                parts[1]
-            } else if (prefix.length >= 2) {
-                prefix
-            } else {
-                text
+            text = when {
+                deliveryPlatforms.any { prefix.equals(it, ignoreCase = true) } -> parts[1]
+                prefix.length >= 2 -> prefix
+                else -> text
             }
         }
 
-        text = text.replace(Regex("(?i)\\s+[a-z]{0,3}\\d{3,6}$"), "").trim()
-        text = text.replace(Regex("\\s+"), " ").trim()
+        text = text.replace(terminalNumberSuffix, "").trim()
+        text = text.replace(spaces, " ").trim()
 
         if (text.length > 3 && text == text.uppercase(Locale.ROOT) && text.any(Char::isLetter)) {
             text = text.lowercase(Locale.ROOT).split(" ").joinToString(" ") { word ->
@@ -80,7 +86,7 @@ object MerchantMemory {
 
     /** Withholding tax on interest is always a tax; no need to ask the model. */
     private fun builtIn(tx: UnifiedTransaction, snapshot: AnalysisSnapshot): CategorySuggestion? {
-        val code = runCatching { org.json.JSONObject(tx.rawPayload).optString("code") }.getOrDefault("")
+        val code = runCatching { JSONObject(tx.rawPayload).optString("code") }.getOrDefault("")
         if (code != "TXD99") return null
         val category = AiCategorization.categories(snapshot, tx.type).firstOrNull { it.startsWith("Taxes") } ?: return null
         return CategorySuggestion(category, MERCHANT_REASON_PREFIX + "Tax on interest", merchantConsistent = true)
@@ -94,8 +100,8 @@ object MerchantMemory {
     ): CategorySuggestion? {
         if (!tx.isExpense) return null
         builtIn(tx, snapshot)?.let { return it }
-        val key = merchantKey(tx) ?: return null
         val display = displayMerchant(tx) ?: return null
+        val key = keyOf(display) ?: return null
 
         val peers = byMerchant[key].orEmpty().filter { it.key != tx.key }
         if (peers.isEmpty()) return null
@@ -146,7 +152,3 @@ object MerchantMemory {
         return null
     }
 }
-
-fun merchantKey(tx: UnifiedTransaction): String? = MerchantMemory.merchantKey(tx)
-fun remembered(tx: UnifiedTransaction, rows: List<UnifiedTransaction>, snapshot: AnalysisSnapshot): CategorySuggestion? =
-    MerchantMemory.remembered(tx, rows, snapshot)

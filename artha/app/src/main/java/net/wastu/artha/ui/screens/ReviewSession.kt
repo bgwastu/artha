@@ -47,15 +47,18 @@ internal data class ReviewSession(
         return copy(cursor = keys.indexOf(last.key), history = history.dropLast(1))
     }
 
-    /** Reverts the last applied step entirely and returns the keys whose stored category should be cleared. */
-    fun undo(): Pair<ReviewSession, List<String>> {
-        val last = history.lastOrNull() ?: return this to emptyList()
-        if (last.category == null) return back() to emptyList()
-        val cleared = listOf(last.key) + last.similar
+    /**
+     * Reverts [step], the last one by default, even after later moves, and returns the keys whose stored
+     * category should be cleared.
+     */
+    fun undo(step: ReviewStep? = history.lastOrNull()): Pair<ReviewSession, List<String>> {
+        if (step == null) return this to emptyList()
+        val index = history.lastIndexOf(step)
+        val cleared = if (step.category == null) emptyList() else listOf(step.key) + step.similar
         return copy(
-            cursor = keys.indexOf(last.key),
+            cursor = keys.indexOf(step.key),
             decisions = decisions - cleared.toSet(),
-            history = history.dropLast(1),
+            history = if (index < 0) history else history.take(index),
         ) to cleared
     }
 

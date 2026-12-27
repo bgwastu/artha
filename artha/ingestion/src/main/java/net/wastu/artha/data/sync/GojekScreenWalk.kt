@@ -183,7 +183,6 @@ class GojekScreenWalk(
         while (true) {
             if (shouldAbort()) return null
             val raw = screen.dump()
-            lastDump = raw
             val rows = raw?.let { runCatching { GojekScreenParser.nodes(it) }.getOrNull() }
                 ?.takeIf { nodes -> nodes.any { it.id == "tvAmount" } }
                 ?.let { GojekScreenParser.listRows(it, today) }
@@ -199,8 +198,7 @@ class GojekScreenWalk(
         }
     }
 
-    /** The newest raw dump, and the one the current list rows were read from; only used to explain a failed tap. */
-    private var lastDump: String? = null
+    /** The dump the current list rows were read from; only used to explain a failed tap. */
     private var listDump: String? = null
 
     private suspend fun awaitNodes(ready: (List<GojekScreenParser.Node>) -> Boolean): List<GojekScreenParser.Node>? {
@@ -208,7 +206,6 @@ class GojekScreenWalk(
         while (waited <= limits.waitMillis) {
             if (shouldAbort()) return null
             val raw = screen.dump()
-            lastDump = raw
             val nodes = raw?.let { runCatching { GojekScreenParser.nodes(it) }.getOrNull() }
             if (nodes != null && ready(nodes)) return nodes
             delay(limits.pollMillis)

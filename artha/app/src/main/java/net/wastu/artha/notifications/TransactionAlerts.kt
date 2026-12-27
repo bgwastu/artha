@@ -10,8 +10,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import java.time.Instant
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.wastu.artha.MainActivity
 import net.wastu.artha.R
+import net.wastu.artha.core.log.ArthaLog
 import net.wastu.artha.data.ledger.LedgerRepository
 
 /** Tells the user about payments an import just found, so a new transaction is never a surprise on opening Artha. */
@@ -20,10 +24,20 @@ class TransactionAlerts(
     private val ledger: LedgerRepository,
     private val isInForeground: () -> Boolean,
 ) {
-    /** Runs [import], then alerts for any payments it added. */
-    suspend fun <T> around(import: suspend () -> T): T {
+    private val mutex = Mutex()
+
+    /** Runs [import], then alerts for any payments it added. One at a time, so no payment alerts twice. */
+    suspend fun <T> around(import: suspend () -> T): T = mutex.withLock {
         val known = ledger.loadTransactions().mapTo(HashSet()) { it.key }
-        return import().also { runCatching { announce(known) } }
+        val result = import()
+        try {
+            announce(known)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ArthaLog.w("TransactionAlerts", "Could not announce new payments", e)
+        }
+        result
     }
 
     private suspend fun announce(known: Set<String>) {

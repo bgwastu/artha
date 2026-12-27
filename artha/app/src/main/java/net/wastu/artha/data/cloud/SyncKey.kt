@@ -42,18 +42,20 @@ class SyncKey(val secret: String) {
 
     companion object {
         private const val KEY_BYTES = 32
-        private const val IV_BYTES = 12
-        private val random = SecureRandom()
 
         fun generate() = SyncKey(encode(ByteArray(KEY_BYTES).also(random::nextBytes)))
-
-        private fun encode(value: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
-
-        private fun hmac(key: ByteArray, text: String): ByteArray = Mac.getInstance("HmacSHA256").run {
-            init(SecretKeySpec(key, "HmacSHA256"))
-            doFinal(text.toByteArray(Charsets.UTF_8))
-        }
     }
+}
+
+// Shared with device linking.
+internal const val IV_BYTES = 12
+internal val random = SecureRandom()
+
+internal fun encode(value: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(value)
+
+internal fun hmac(key: ByteArray, text: String): ByteArray = Mac.getInstance("HmacSHA256").run {
+    init(SecretKeySpec(key, "HmacSHA256"))
+    doFinal(text.toByteArray(Charsets.UTF_8))
 }
 
 /** The Worker's https address from what the person typed, with or without `https://`. */

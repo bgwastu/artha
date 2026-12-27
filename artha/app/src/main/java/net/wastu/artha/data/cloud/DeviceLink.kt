@@ -6,7 +6,6 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.PrivateKey
-import java.security.SecureRandom
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECFieldFp
 import java.security.spec.ECGenParameterSpec
@@ -16,9 +15,9 @@ import java.security.spec.ECPublicKeySpec
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
-import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import net.wastu.artha.core.model.toLowerHex
 import org.json.JSONObject
 
 /*
@@ -86,7 +85,7 @@ class ScannedCode private constructor(val host: String, val id: String, val name
             val fields = query.split('&').associate { pair ->
                 pair.substringBefore('=') to (unescape(pair.substringAfter('=', "")) ?: throw SyncException(NOT_A_CODE))
             }
-            val id = fields["i"]?.takeIf { it.length == 22 && runCatching { Base64.getUrlDecoder().decode(it) }.isSuccess }
+            val id = fields["i"]?.takeIf { isBase64Url(it, 22) }
             val host = fields["h"]?.takeIf { it.isNotEmpty() }
             val key = fields["k"]?.let(::publicKey)
             if (id == null || host == null || key == null) throw SyncException(NOT_A_CODE)
@@ -99,23 +98,21 @@ class ScannedCode private constructor(val host: String, val id: String, val name
 fun newDeviceToken(): String = encode(ByteArray(32).also(random::nextBytes))
 
 /** How the Worker stores a token: SHA-256 in hex. */
-fun tokenHash(token: String): String =
-    MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+fun tokenHash(token: String): String = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8)).toLowerHex()
 
-fun isToken(token: String) = token.length == 43 && token.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
+fun isToken(token: String) = isBase64Url(token, 43)
+
+/** Unpadded URL-safe Base64 of exactly [length] characters, which is all the Worker accepts. */
+private fun isBase64Url(text: String, length: Int) =
+    text.length == length && text.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 
 private const val PREFIX = "artha://link?"
-private const val IV_BYTES = 12
 private const val NAME_CHARS = 60
 private const val NOT_A_CODE = "This isn't an Artha code. On the other device open your sync Worker's address and scan the code it shows"
 private const val UNREADABLE = "The answer from your phone cannot be read. Try again"
-private val random = SecureRandom()
-
 private fun keyPair(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1"), random) }.generateKeyPair()
 
 internal val P256: ECParameterSpec by lazy { (keyPair().public as ECPublicKey).params }
-
-private fun encode(bytes: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
 /** Uncompressed SEC1: 0x04, then x and y as 32 bytes each. */
 private fun point(key: ECPublicKey): ByteArray = byteArrayOf(4) + fixed(key.w.affineX) + fixed(key.w.affineY)
@@ -140,10 +137,7 @@ private fun cipher(mode: Int, mine: PrivateKey, theirs: ECPublicKey, id: String,
         doPhase(theirs, true)
         generateSecret()
     }
-    val key = Mac.getInstance("HmacSHA256").run {
-        init(SecretKeySpec(shared, "HmacSHA256"))
-        doFinal("artha-link/v1:$id".toByteArray(Charsets.UTF_8))
-    }
+    val key = hmac(shared, "artha-link/v1:$id")
     return Cipher.getInstance("AES/GCM/NoPadding").apply {
         init(mode, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
         updateAAD(id.toByteArray(Charsets.UTF_8))
@@ -151,7 +145,7 @@ private fun cipher(mode: Int, mine: PrivateKey, theirs: ECPublicKey, id: String,
 }
 
 /** At most [NAME_CHARS] UTF-16 units, the way the Worker counts, without splitting a character. */
-private fun cleanName(name: String): String {
+internal fun cleanName(name: String): String {
     val text = name.filterNot { it.isISOControl() }.trim()
     var end = minOf(text.length, NAME_CHARS)
     if (end < text.length && Character.isLowSurrogate(text[end])) end--
@@ -166,17 +160,21 @@ private fun escape(text: String): String = buildString {
     }
 }
 
+/** Percent-decodes UTF-8 [text]; null unless every escape is two hex digits and the result is valid UTF-8. */
 private fun unescape(text: String): String? {
+    val bytes = text.toByteArray(Charsets.UTF_8)
     val out = java.io.ByteArrayOutputStream()
     var i = 0
-    while (i < text.length) {
-        if (text[i] == '%') {
-            out.write(text.substring(i + 1, minOf(i + 3, text.length)).takeIf { it.length == 2 }?.toIntOrNull(16) ?: return null)
-            i += 3
-        } else {
-            out.write(text.substring(i, i + 1).toByteArray(Charsets.UTF_8))
+    while (i < bytes.size) {
+        if (bytes[i] != '%'.code.toByte()) {
+            out.write(bytes[i].toInt())
             i++
+            continue
         }
+        val hex = String(bytes, i + 1, minOf(2, bytes.size - i - 1), Charsets.US_ASCII)
+        if (hex.length != 2 || !hex.all { it in "0123456789abcdefABCDEF" }) return null
+        out.write(hex.toInt(16))
+        i += 3
     }
     return runCatching { Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString() }.getOrNull()
 }

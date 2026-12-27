@@ -155,7 +155,6 @@ class AnalysisStore(context: Context) {
         )
     }
 
-    /** Reads ai_records, folding the four maps older builds kept into it once. */
     private fun loadAiRecords(): Map<String, AiRecord> {
         prefs.getString(AI_RECORDS, null)?.let { json ->
             val obj = runCatching { JSONObject(json) }.getOrNull() ?: return emptyMap()
@@ -224,17 +223,17 @@ class AnalysisStore(context: Context) {
         runCatching { AnalysisWidgetProvider.triggerUpdate(appContext) }
     }
 
-    /** Lets the AI replace a user's pick after they confirmed "Replace your pick?". */
+    /**
+     * Replaces the user's own pick with the model's answer, after they confirmed "Replace your pick?". False,
+     * leaving the pick, when the settings changed or the payment was labeled again while the request ran.
+     */
     @Synchronized
-    fun removeManualCategory(key: String) {
-        val manual = _snapshot.value.manualCategories - key
-        if (manual == _snapshot.value.manualCategories) return
-        val updated = _snapshot.value.updatedAt + ("cat:$key" to stamp(_snapshot.value.updatedAt["cat:$key"]))
-        checkedPreferenceEdit(prefs, listOf("manual_categories", "updated_at_map"), "Category could not be saved") {
-            putString("manual_categories", JSONArray(manual.toList()).toString())
-            putString("updated_at_map", JSONObject(updated as Map<*, *>).toString())
-        }
-        _snapshot.value = _snapshot.value.copy(manualCategories = manual, updatedAt = updated)
+    fun replaceManualCategory(key: String, fingerprint: String, suggestion: CategorySuggestion, input: AnalysisSnapshot): Boolean {
+        val current = _snapshot.value
+        if (!sameRequestSettings(current, input) || current.updatedAt["cat:$key"] != input.updatedAt["cat:$key"]) return false
+        val unpicked = current.copy(manualCategories = current.manualCategories - key)
+        saveLabels(unpicked, mapOf(key to fingerprint), mapOf(key to suggestion), fromModel = true, "Category could not be saved")
+        return true
     }
 
     /** Saves the suggestions whose input is unchanged since [input]; returns the keys actually saved. */
@@ -254,52 +253,38 @@ class AnalysisStore(context: Context) {
         return valid.mapTo(mutableSetOf()) { it.transaction.key }
     }
 
-    @Synchronized
-    fun commitMerchantSuggestions(candidates: List<CategoryCandidate>, suggestions: Map<String, CategorySuggestion>, input: AnalysisSnapshot): Int {
-        val current = _snapshot.value
-        if (!sameRequestSettings(current, input)) return 0
-        val valid = candidates.filter { candidate ->
-            val key = candidate.transaction.key
-            (candidate.transaction.isExpense || candidate.transaction.isIncome) &&
-                !candidate.transaction.classificationIsManual && untouchedSince(current, input, key) &&
-                AiCategorization.isValidFor(current, candidate.transaction, suggestions[key]?.category)
-        }
-        if (valid.isEmpty()) return 0
-        saveLabels(current, valid.associate { it.transaction.key to it.fingerprint }, suggestions, fromModel = false, "Merchant categories could not be saved")
-        return valid.size
-    }
-
+    /** Saves copied merchant labels for payments the user has not touched since [input]; returns the keys actually saved. */
     @Synchronized
     fun commitMerchantSuggestions(
         suggestions: Map<String, CategorySuggestion>,
         input: AnalysisSnapshot,
-        rows: List<UnifiedTransaction> = emptyList(),
-    ): Int {
+        rows: List<UnifiedTransaction>,
+    ): Set<String> {
         val current = _snapshot.value
-        if (!sameRequestSettings(current, input)) return 0
+        if (!sameRequestSettings(current, input)) return emptySet()
         val rowsByKey = rows.associateBy { it.key }
-        val validKeys = suggestions.keys.filter { key ->
-            val tx = rowsByKey[key]
-            untouchedSince(current, input, key) && tx != null && AiCategorization.isValidFor(current, tx, suggestions[key]?.category)
+        val valid = suggestions.keys.mapNotNull { rowsByKey[it] }.filter { tx ->
+            (tx.isExpense || tx.isIncome) && !tx.classificationIsManual && untouchedSince(current, input, tx.key) &&
+                AiCategorization.isValidFor(current, tx, suggestions[tx.key]?.category)
         }
-        if (validKeys.isEmpty()) return 0
-        val fingerprints = validKeys.associateWith { key -> rowsByKey[key]?.let { AiCategorization.fingerprint(it, current) } }
-        saveLabels(current, fingerprints, suggestions, fromModel = false, "Merchant categories could not be saved")
-        return validKeys.size
+        if (valid.isEmpty()) return emptySet()
+        saveLabels(current, valid.associate { it.key to AiCategorization.fingerprint(it, current) }, suggestions, fromModel = false, "Merchant categories could not be saved")
+        return valid.mapTo(mutableSetOf()) { it.key }
     }
 
     private fun sameRequestSettings(current: AnalysisSnapshot, input: AnalysisSnapshot): Boolean =
         current.aiConfig == input.aiConfig && current.knowledge == input.knowledge && current.customCategories == input.customCategories && current.incomeCategories == input.incomeCategories
 
-    /** The user did not pick a category or edit the note while the request ran. */
+    /** The user did not pick a category, edit the note or change the type while the request ran. */
     private fun untouchedSince(current: AnalysisSnapshot, input: AnalysisSnapshot, key: String): Boolean =
         key !in current.manualCategories && current.userNotes[key] == input.userNotes[key] &&
+            current.typeOverrides[key] == input.typeOverrides[key] &&
             current.updatedAt["cat:$key"] == input.updatedAt["cat:$key"]
 
-    /** Writes AI or merchant labels for [fingerprints]' keys; a null fingerprint keeps the saved one. */
+    /** Writes AI or merchant labels for [fingerprints]' keys, with [current]'s manual picks. */
     private fun saveLabels(
         current: AnalysisSnapshot,
-        fingerprints: Map<String, String?>,
+        fingerprints: Map<String, String>,
         suggestions: Map<String, CategorySuggestion>,
         fromModel: Boolean,
         message: String,
@@ -312,12 +297,13 @@ class AnalysisStore(context: Context) {
             val old = current.aiRecords[key] ?: AiRecord()
             val suggestion = suggestions.getValue(key)
             AiRecord(
-                fingerprint = fingerprints[key] ?: old.fingerprint,
+                fingerprint = fingerprints.getValue(key),
                 confidence = suggestion.percent,
                 merchantConsistent = if (fromModel) suggestion.merchantConsistent else old.merchantConsistent,
             )
         }
-        saveAiRecords(records, message, listOf("categories", "reasons", "updated_at_map")) {
+        saveAiRecords(records, message, listOf("manual_categories", "categories", "reasons", "updated_at_map")) {
+            putString("manual_categories", JSONArray(current.manualCategories.toList()).toString())
             putString("categories", JSONObject(categories as Map<*, *>).toString())
             putString("reasons", JSONObject(reasons as Map<*, *>).toString())
             putString("updated_at_map", JSONObject(times as Map<*, *>).toString())
@@ -368,16 +354,12 @@ class AnalysisStore(context: Context) {
     fun setAiConfig(config: AiConfig) {
         if (config.baseUrl.isNotBlank()) AiClient.endpoint(config.baseUrl)
         val normalized = config.copy(baseUrl = config.baseUrl.trim(), model = config.model.trim(), apiKey = config.apiKey.trim())
-        val now = System.currentTimeMillis()
-        val currentUpdated = _snapshot.value.updatedAt.toMutableMap()
-        currentUpdated["aiConfig"] = now
-        checkedPreferenceEdit(prefs, secret.storageKeys + listOf("ai_base_url", "ai_model", "updated_at_map"), "AI settings could not be saved") {
+        checkedPreferenceEdit(prefs, secret.storageKeys + listOf("ai_base_url", "ai_model"), "AI settings could not be saved") {
             secret.stage(normalized.apiKey, this)
             putString("ai_base_url", normalized.baseUrl)
             putString("ai_model", normalized.model)
-            putString("updated_at_map", JSONObject(currentUpdated as Map<*, *>).toString())
         }
-        _snapshot.value = _snapshot.value.copy(aiConfig = normalized, updatedAt = currentUpdated)
+        _snapshot.value = _snapshot.value.copy(aiConfig = normalized)
     }
 
     private fun categoryPrefs(type: TransactionType) =
@@ -434,22 +416,23 @@ class AnalysisStore(context: Context) {
         _snapshot.value = current.copy(typeOverrides = overrides, updatedAt = updated)
     }
 
-    /** Removes a payment's category and its manual flag; the tombstone lets sync propagate the removal. */
+    /** Removes a payment's category, manual flag and AI state; the tombstone lets sync propagate the removal. */
     @Synchronized
     fun clearClassification(key: String) {
         val current = _snapshot.value
-        if (key !in current.categories && key !in current.manualCategories) return
+        if (key !in current.categories && key !in current.manualCategories && key !in current.aiRecords) return
         val categories = current.categories - key
         val reasons = current.reasons - key
         val manual = current.manualCategories - key
+        val records = current.aiRecords - key
         val updated = current.updatedAt + ("cat:$key" to stamp(current.updatedAt["cat:$key"]))
-        checkedPreferenceEdit(prefs, listOf("categories", "reasons", "manual_categories", "updated_at_map"), "Category could not be saved") {
+        saveAiRecords(records, "Category could not be saved", listOf("categories", "reasons", "manual_categories", "updated_at_map")) {
             putString("categories", JSONObject(categories as Map<*, *>).toString())
             putString("reasons", JSONObject(reasons as Map<*, *>).toString())
             putString("manual_categories", JSONArray(manual.toList()).toString())
             putString("updated_at_map", JSONObject(updated as Map<*, *>).toString())
         }
-        _snapshot.value = current.copy(categories = categories, reasons = reasons, manualCategories = manual, updatedAt = updated)
+        _snapshot.value = current.copy(categories = categories, reasons = reasons, manualCategories = manual, updatedAt = updated, aiRecords = records)
         runCatching { AnalysisWidgetProvider.triggerUpdate(appContext) }
     }
 
@@ -511,9 +494,14 @@ class AnalysisStore(context: Context) {
         val current = _snapshot.value
         val next = merge(current)
         if (next == current) return
+        saveMerged(next, "Synced changes could not be saved")
+    }
+
+    /** Saves every field a merge can touch, all or nothing. */
+    private fun saveMerged(next: AnalysisSnapshot, message: String) {
         val keys = listOf("knowledge", "user_notes", "categories", "reasons", "manual_categories", "type_overrides",
             "custom_categories", "income_categories", "custom_category_icons", "deleted_categories_map", "updated_at_map")
-        saveAiRecords(next.aiRecords, "Synced changes could not be saved", keys) {
+        saveAiRecords(next.aiRecords, message, keys) {
             putString("knowledge", next.knowledge)
             putString("user_notes", JSONObject(next.userNotes as Map<*, *>).toString())
             putString("categories", JSONObject(next.categories as Map<*, *>).toString())
@@ -542,7 +530,7 @@ class AnalysisStore(context: Context) {
             val importedCustom = jsonArrayToList(analysis.optJSONArray("customCategories"))
             val importedIncome = jsonArrayToList(analysis.optJSONArray("incomeCategories"))
             val importedTypes = jsonObjectToMap(analysis.optJSONObject("typeOverrides"))
-            val knowledge = analysis.optString("knowledge")
+            val knowledge = if (analysis.isNull("knowledge")) "" else analysis.optString("knowledge")
             next = next.copy(
                 knowledge = knowledge.ifBlank { next.knowledge },
                 customCategories = (importedCustom + next.customCategories).distinctBy { it.lowercase() },
@@ -570,7 +558,7 @@ class AnalysisStore(context: Context) {
                 categories[label.key] = category
                 reasons[label.key] = label.reason.orEmpty()
                 updatedAt["cat:${label.key}"] = stamp(updatedAt["cat:${label.key}"], now)
-                if (label.classificationIsManual) manual += label.key
+                if (label.classificationIsManual) manual += label.key else manual -= label.key
             }
         }
         next = next.copy(userNotes = userNotes, categories = categories, reasons = reasons, manualCategories = manual)
@@ -599,65 +587,26 @@ class AnalysisStore(context: Context) {
         }
         val restored = (next.customCategories - before.customCategories.toSet()) +
             (next.incomeCategories - before.incomeCategories.toSet()).map { "income:$it" }
-        next = next.copy(updatedAt = updatedAt, deletedCategories = next.deletedCategories - restored.toSet())
-        prefs.edit {
-            putString("knowledge", next.knowledge)
-            putString("custom_categories", JSONArray(next.customCategories).toString())
-            putString("income_categories", JSONArray(next.incomeCategories).toString())
-            putString("type_overrides", JSONObject(next.typeOverrides as Map<*, *>).toString())
-            putString("custom_category_icons", JSONObject(next.categoryIcons as Map<*, *>).toString())
-            putString("user_notes", JSONObject(next.userNotes as Map<*, *>).toString())
-            putString("categories", JSONObject(next.categories as Map<*, *>).toString())
-            putString("reasons", JSONObject(next.reasons as Map<*, *>).toString())
-            putString("manual_categories", JSONArray(next.manualCategories.toList()).toString())
-            putString("updated_at_map", JSONObject(next.updatedAt.mapValues { it.value.toString() } as Map<*, *>).toString())
-            putString("deleted_categories_map", JSONObject(next.deletedCategories as Map<*, *>).toString())
-        }
-        _snapshot.value = next
-        runCatching { AnalysisWidgetProvider.triggerUpdate(appContext) }
+        // What the AI knew about a relabeled payment describes the old label.
+        val relabeled = next.categories.keys.filter { before.categories[it] != next.categories[it] } +
+            (next.manualCategories - before.manualCategories)
+        next = next.copy(updatedAt = updatedAt, deletedCategories = next.deletedCategories - restored.toSet(),
+            aiRecords = next.aiRecords - relabeled.toSet())
+        saveMerged(next, "Imported changes could not be saved")
     }
 
-    private fun jsonObjectToMap(obj: JSONObject?): Map<String, String> {
-        if (obj == null) return emptyMap()
-        val map = mutableMapOf<String, String>()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            map[key] = obj.optString(key)
-        }
-        return map
-    }
+    private fun jsonObjectToMap(obj: JSONObject?): Map<String, String> =
+        obj?.keys()?.asSequence()?.filterNot(obj::isNull)?.associateWith { obj.optString(it) }.orEmpty()
 
-    private fun jsonArrayToList(array: JSONArray?): List<String> {
-        if (array == null) return emptyList()
-        return List(array.length()) { index -> array.optString(index) }.filter { it.isNotBlank() }
-    }
+    private fun jsonArrayToList(array: JSONArray?): List<String> =
+        if (array == null) emptyList() else List(array.length()) { array.optString(it) }.filter { it.isNotBlank() }
 
-    private fun parseMap(json: String): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        val obj = runCatching { JSONObject(json) }.getOrNull() ?: return emptyMap()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            map[k] = obj.optString(k)
-        }
-        return map
-    }
+    private fun parseMap(json: String): Map<String, String> = jsonObjectToMap(runCatching { JSONObject(json) }.getOrNull())
 
     private fun parseLongMap(json: String): Map<String, Long> {
-        val map = mutableMapOf<String, Long>()
         val obj = runCatching { JSONObject(json) }.getOrNull() ?: return emptyMap()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val v = obj.optLong(k, 0L)
-            if (v > 0L) map[k] = v
-        }
-        return map
+        return obj.keys().asSequence().associateWith { obj.optLong(it, 0L) }.filterValues { it > 0L }
     }
 
-    private fun parseList(json: String): List<String> {
-        val arr = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
-        return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-    }
+    private fun parseList(json: String): List<String> = jsonArrayToList(runCatching { JSONArray(json) }.getOrNull())
 }

@@ -1,6 +1,6 @@
 // Categories, as the app manages them: add, remove, reset and change the icon.
-import { state, save, saveAll, resetCategories } from "./store.js";
-import { el, icon, iconButton, button, categoryIcon, sheet, ICON_KEYS, DEFAULT_ICON_KEYS } from "./dom.js";
+import { state, save, saveAll, resetCategories, pull } from "./store.js";
+import { el, icon, iconButton, button, categoryIcon, sheet, loading, redraw, focusable, saveProblem, saving, ICON_KEYS, DEFAULT_ICON_KEYS } from "./dom.js";
 
 const view = {};
 let root;
@@ -16,21 +16,12 @@ export function render(into) {
 export function update() {
   // A save can finish after the user has left.
   if (location.hash !== "#categories") return;
-  const focused = document.activeElement?.dataset.focus ?? view.focus;
-  root.replaceChildren(...[header(), kinds(), view.problem && el("p", { class: "review error", role: "alert" }, view.problem), list()].filter(Boolean));
-  // Drawing again drops the keyboard focus; put it back.
-  if (!view.busy && focused && document.activeElement === document.body) {
-    root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
-    view.focus = null;
-  } else view.focus = focused;
+  redraw(root, view, [header(), kinds(), saveProblem(view.problem), list()]);
 }
 
 /** A button that keeps its keyboard focus across redraws and is off while saving. */
-function control(node, focus) {
-  node.dataset.focus = focus;
-  if (view.busy || !state.loaded) node.disabled = true;
-  return node;
-}
+const control = (node, focus) => focusable(node, focus, view.busy || !state.loaded);
+const commit = (change) => saving(view, update, change);
 
 function header() {
   return el(
@@ -63,7 +54,7 @@ const kinds = () =>
   );
 
 function list() {
-  if (!state.loaded) return el("div", { class: "feedback", role: "status" }, icon("sync", "big spinning"), el("h2", {}, "Loading categories"));
+  if (!state.loaded) return loading("categories", state.error, pull);
   const { kind } = view;
   const options = (name) => () =>
     menu(name, [
@@ -87,19 +78,6 @@ function menu(title, actions) {
       actions.map(([glyph, label, run]) => el("li", {}, el("button", { type: "button", class: "option", onclick: () => (close(), run()) }, icon(glyph), el("span", {}, label)))),
     ),
   );
-}
-
-async function commit(change) {
-  Object.assign(view, { busy: true, problem: "" });
-  update();
-  try {
-    await change();
-  } catch (error) {
-    view.problem = `Couldn’t save. ${error.message}`;
-  } finally {
-    view.busy = false;
-    update();
-  }
 }
 
 function confirmRemove(kind, name) {

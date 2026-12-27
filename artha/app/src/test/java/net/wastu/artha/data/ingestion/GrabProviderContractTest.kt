@@ -4,7 +4,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import net.wastu.artha.core.model.*
 import net.wastu.artha.data.reconciliation.LedgerReconciler
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -155,7 +154,7 @@ class GrabProviderContractTest {
         try {
             oversize.use { GrabOrderReader.readResponse(it, 1L, nanoTime = { 0L }) }
             fail("Oversize history cannot be imported")
-        } catch (_: IllegalArgumentException) { }
+        } catch (_: ProviderReadException) { }
     }
 
     @Test fun cursorOnShortPageIsFollowedAndEmptyTerminalStops() {
@@ -302,13 +301,7 @@ class GrabProviderContractTest {
         failed { GrabProviderParser.ride(ride(), wrongUnits) }
     }
 
-    @Test fun foodPaginationAndEmptyAccountAreExplicit() {
-        assertEquals(0, GrabProviderParser.foodPage(JSONObject("""{"orders":[],"hasMore":false}""")).first.length())
-        assertEquals(20, GrabProviderParser.foodPage(JSONObject("""{"orders":[{}],"hasMore":true,"nextOffset":20}""")).second)
-        failed { GrabProviderParser.foodPage(JSONObject("""{"orders":[],"hasMore":true,"nextOffset":0}""")) }
-    }
-
     @Test fun preferencesNeverExpandExternalEntities() {
-        failed { GrabOrderReader.parsePreferencesXml("""<!DOCTYPE map [<!ENTITY leak SYSTEM "file:///private">]><map><string name="sessionId">&leak;</string></map>""".byteInputStream()) }
+        failed { parseSharedPreferences("""<!DOCTYPE map [<!ENTITY leak SYSTEM "file:///private">]><map><string name="sessionId">&leak;</string></map>""".toByteArray(), "Grab") }
     }
 }

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import net.wastu.artha.core.model.Direction
 import net.wastu.artha.core.model.TransactionType
 import net.wastu.artha.core.model.UnifiedTransaction
 import net.wastu.artha.data.analysis.CategoryProgress
@@ -159,17 +159,26 @@ fun TransactionDetailsContent(
     val focus = LocalFocusManager.current
     val close = { if (!state.saving) { focus.clearFocus(); state.dismiss(onClose) } }
     BackHandler(onBack = close)
+    val atTop = state.editor == null && state.recordIndex < 0
     Column(modifier.fillMaxSize().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Expense", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            TextButton(onClick = close, enabled = !state.saving) {
-                Text(if (state.editor == null && state.recordIndex < 0) "Close" else "Back")
+        // The category picker has its own title and back arrow.
+        if (state.editor != "category") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (atTop) paneTitle(transaction) else "", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = close, enabled = !state.saving) { Text(if (atTop) "Close" else "Back") }
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             TransactionDetailsBody(transaction, viewModel, state)
         }
     }
+}
+
+private fun paneTitle(transaction: UnifiedTransaction): String = when {
+    transaction.isReversedRecord -> if (transaction.direction == Direction.CREDIT) "Refund" else "Reversed payment"
+    transaction.type == TransactionType.INCOME -> "Income"
+    transaction.type == TransactionType.TRANSFER -> "Transfer"
+    else -> "Expense"
 }
 
 @Composable

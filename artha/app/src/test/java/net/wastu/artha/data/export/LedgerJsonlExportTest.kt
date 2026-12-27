@@ -13,7 +13,7 @@ import org.junit.Test
 
 class LedgerJsonlExportTest {
     @Test
-    fun exportListsEveryProviderWithReconciledRows() {
+    fun exportListsEveryRawLedgerRow() {
         val jago = tx(Provider.JAGO, "jago:1")
         val gojek = tx(Provider.GOJEK, "gopay:1")
         val shopee = tx(Provider.SHOPEE, "shopee:1")

@@ -15,7 +15,7 @@ object JagoScreens {
     /** Whether the dump shows a real screen (not an empty hierarchy) that is not the PIN prompt. */
     fun isPastPinScreen(dump: String): Boolean = dump.contains("<node") && !hasPinPrompt(dump)
 
-    class ScreenNode(val label: String, val className: String, val packageName: String, val centerX: Int, val centerY: Int)
+    class ScreenNode(val label: String, val contentDesc: String, val className: String, val packageName: String, val centerX: Int, val centerY: Int)
 
     private val BOUNDS = Regex("\\[(\\d+),(\\d+)]\\[(\\d+),(\\d+)]")
 
@@ -25,10 +25,11 @@ object JagoScreens {
         val list = doc.getElementsByTagName("node")
         (0 until list.length).mapNotNull { i ->
             val element = list.item(i) as? Element ?: return@mapNotNull null
-            val label = element.getAttribute("text").ifBlank { element.getAttribute("content-desc") }
+            val contentDesc = element.getAttribute("content-desc")
+            val label = element.getAttribute("text").ifBlank { contentDesc }
             val bounds = BOUNDS.matchEntire(element.getAttribute("bounds"))?.destructured
             val (x1, y1, x2, y2) = bounds?.toList()?.map(String::toInt) ?: listOf(0, 0, 0, 0)
-            ScreenNode(label.trim(), element.getAttribute("class"), element.getAttribute("package"), (x1 + x2) / 2, (y1 + y2) / 2)
+            ScreenNode(label.trim(), contentDesc, element.getAttribute("class"), element.getAttribute("package"), (x1 + x2) / 2, (y1 + y2) / 2)
         }
     }.getOrDefault(emptyList())
 
