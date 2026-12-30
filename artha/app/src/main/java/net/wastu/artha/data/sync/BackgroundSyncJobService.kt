@@ -50,6 +50,7 @@ class BackgroundSyncJobService : JobService() {
                     allProvidersHealthy = summaries.none { it.startsWith("Unavailable") }
                     AnalysisWidgetProvider.triggerUpdate(app)
                     TransactionsWidgetProvider.triggerUpdate(app)
+                    app.awaitCategorization()
                 }
                 // Needs no root, and reports its own failures.
                 app.cloudSync.sync()

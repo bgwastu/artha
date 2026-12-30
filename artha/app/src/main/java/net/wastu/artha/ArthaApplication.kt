@@ -15,13 +15,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import net.wastu.artha.core.model.AccountingTime
 import net.wastu.artha.core.model.Provider
 import net.wastu.artha.core.root.LibsuRootAccess
@@ -30,10 +35,12 @@ import net.wastu.artha.core.update.AppUpdater
 import net.wastu.artha.core.update.SessionUpdateInstaller
 import net.wastu.artha.data.analysis.AiConfig
 import net.wastu.artha.data.analysis.AnalysisStore
+import net.wastu.artha.data.analysis.CategorizationEngine
 import net.wastu.artha.data.analysis.SpendingRepository
 import net.wastu.artha.data.analysis.SpendingState
 import net.wastu.artha.data.attention.AttentionRepository
 import net.wastu.artha.data.cloud.CloudSync
+import net.wastu.artha.data.demo.DemoAi
 import net.wastu.artha.data.demo.DemoLedger
 import net.wastu.artha.data.ingestion.GojekProviderAdapter
 import net.wastu.artha.data.ingestion.GrabProviderAdapter
@@ -69,6 +76,24 @@ class ArthaApplication : Application() {
     val providerPreferences by lazy { ProviderPreferences(applicationContext) }
     val attention by lazy { AttentionRepository(providerPreferences, applicationScope) }
     val analysisStore by lazy { AnalysisStore(applicationContext) }
+    private val categorizerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val readyTransactions by lazy {
+        spending.state
+            .map { (it as? SpendingState.Ready)?.transactions ?: emptyList() }
+            .stateIn(categorizerScope, SharingStarted.Eagerly, emptyList())
+    }
+    val categorizer by lazy {
+        CategorizationEngine(
+            categorizerScope,
+            analysisStore,
+            readyTransactions,
+            analysisStore.snapshot,
+            AccountingTime.clock,
+            Dispatchers.Default,
+            Dispatchers.IO,
+            categorize = if (BuildConfig.DEMO) DemoAi::categorize else null,
+        )
+    }
     val cloudSync by lazy { CloudSync(applicationContext, ledger, analysisStore, enabled = !BuildConfig.DEMO) }
     private val rootFiles by lazy { RootFileReader(applicationContext) }
     val ingestion by lazy {
@@ -141,6 +166,14 @@ class ArthaApplication : Application() {
         val status = providerPreferences.jagoPinCheck.value.status
         if (status != JagoPinStatus.VERIFIED && status != JagoPinStatus.WRONG) {
             providerPreferences.recordJagoPinCheck(JagoPinStatus.UNVERIFIED, reason)
+        }
+    }
+
+    /** Waits for any queued automatic categorization to finish before cloud sync / job completion. */
+    suspend fun awaitCategorization(timeoutMillis: Long = 45_000L) {
+        delay(500)
+        withTimeoutOrNull(timeoutMillis) {
+            categorizer.progress.first { it.activeKeys.isEmpty() && it.queuedKeys.isEmpty() }
         }
     }
 
@@ -243,6 +276,7 @@ class ArthaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         ArthaLog.install(java.io.File(filesDir, "logs"))
+        categorizer.start()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             // Coming to the front picks up what other devices did; leaving sends what happened here.
             override fun onActivityStarted(activity: Activity) { if (startedActivities++ == 0) syncCloud() }

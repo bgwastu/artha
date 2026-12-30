@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
                             spendingState = application.spending.state,
                             retrySpending = application.spending::retry,
                             gojekFlashRefresh = application::refreshGojekNow,
+                            sharedCategorizer = application.categorizer,
                         ).also {
                             if (initialDest != null) it.setTargetDestination(initialDest)
                         }

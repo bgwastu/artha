@@ -61,6 +61,7 @@ class ArthaViewModel(
     private val fromMemoryAction: (List<UnifiedTransaction>, AnalysisSnapshot) -> Map<String, CategorySuggestion> = AiCategorization::fromMemory,
     private val scopeKeysAction: (RecategorizeScope, List<UnifiedTransaction>, AnalysisSnapshot) -> Set<String> = AiCategorization::scopeKeys,
     private val merchantKeyProvider: (UnifiedTransaction) -> String? = MerchantMemory::merchantKey,
+    private val sharedCategorizer: CategorizationEngine? = null,
 ) : ViewModel() {
     private val _ledgerState = MutableStateFlow<LedgerState>(LedgerState.Loading)
     val ledgerState = _ledgerState.asStateFlow()
@@ -109,7 +110,7 @@ class ArthaViewModel(
     val providerDiagnostics = preferences?.diagnostics ?: MutableStateFlow(emptyMap<Provider, ProviderDiagnostic>()).asStateFlow()
     private var observerJob: Job? = null
     private var ingestionJob: Job? = null
-    private val categorizer = CategorizationEngine(
+    private val categorizer = sharedCategorizer ?: CategorizationEngine(
         viewModelScope, analysisStore, _reconciledCache, analysisSnapshot, clock, computationDispatcher, ioDispatcher,
         categorize, fromMemoryAction, scopeKeysAction,
     )
@@ -346,7 +347,7 @@ class ArthaViewModel(
     fun close() {
         ingestionJob?.cancel()
         observerJob?.cancel()
-        categorizer.shutdown()
+        if (sharedCategorizer == null) categorizer.shutdown()
     }
     override fun onCleared() = close()
     fun setAnalysisMonth(month: YearMonth) {
